@@ -409,7 +409,7 @@
     return { size: base.size, version, mask: bestMask, modules: bestModules };
   }
 
-  function renderSvg(text, pixelSize = 96) {
+  function buildSvgData(text) {
     const { size, modules } = generateMatrix(text);
     const quiet = 4;
     const total = size + quiet * 2;
@@ -428,18 +428,49 @@
       }
     }
 
+    return { total, pathData: paths.join('') };
+  }
+
+  function renderSvg(text, pixelSize = 96) {
+    const { total, pathData } = buildSvgData(text);
     return (
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" ` +
       `width="${pixelSize}" height="${pixelSize}" shape-rendering="crispEdges" ` +
       `role="img" aria-label="Scannable WhatsApp reservation QR code">` +
       `<rect width="${total}" height="${total}" fill="#ffffff"/>` +
-      `<path d="${paths.join('')}" fill="#0f172a"/>` +
+      `<path d="${pathData}" fill="#0f172a"/>` +
       `</svg>`
     );
+  }
+
+  function renderSvgElement(doc, text, pixelSize = 96) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const { total, pathData } = buildSvgData(text);
+    const svg = doc.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+    svg.setAttribute('width', String(pixelSize));
+    svg.setAttribute('height', String(pixelSize));
+    svg.setAttribute('shape-rendering', 'crispEdges');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Scannable WhatsApp reservation QR code');
+
+    const bg = doc.createElementNS(ns, 'rect');
+    bg.setAttribute('width', String(total));
+    bg.setAttribute('height', String(total));
+    bg.setAttribute('fill', '#ffffff');
+
+    const path = doc.createElementNS(ns, 'path');
+    path.setAttribute('d', pathData);
+    path.setAttribute('fill', '#0f172a');
+
+    svg.appendChild(bg);
+    svg.appendChild(path);
+    return svg;
   }
 
   return {
     generateMatrix,
     renderSvg,
+    renderSvgElement,
   };
 });

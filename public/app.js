@@ -44,22 +44,7 @@ const CATEGORY_DEFAULTS = {
   Boutique: { expiry: 'NA', dailyVelocity: '1', price: '24.00' },
 };
 
-const CLIENT_OCR_TYPOS = [
-  [/\bcroissat(s?)\b/gi, 'croissant$1'],
-  [/\bcroisant(s?)\b/gi, 'croissant$1'],
-  [/\bcroissnt(s?)\b/gi, 'croissant$1'],
-  [/\bcroisants\b/gi, 'croissants'],
-  [/\bsourdogh\b/gi, 'sourdough'],
-  [/\bchoclate\b/gi, 'chocolate'],
-  [/\bchoclat\b/gi, 'chocolate'],
-  [/\bchocolat\b/gi, 'chocolate'],
-  [/\bbrioce\b/gi, 'brioche'],
-  [/\bmufin(s?)\b/gi, 'muffin$1'],
-  [/\bavacado(s?)\b/gi, 'avocado$1'],
-  [/\bbaguete(s?)\b/gi, 'baguette$1'],
-  [/\bexpresso\b/gi, 'espresso'],
-  [/\blavendar\b/gi, 'lavender'],
-];
+const Parser = window.ShelfPulseParser;
 
 const form = document.getElementById('inventory-form');
 const shopNameInput = document.getElementById('shop-name');
@@ -116,130 +101,25 @@ if (themeToggleBtn) {
   });
 }
 
-function normalizeClientItemName(rawName) {
-  let cleaned = String(rawName || '').replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '';
-  const letters = cleaned.replace(/[^A-Za-z]/g, '');
-  const isUniformCase = letters.length > 2 && (letters === letters.toUpperCase() || letters === letters.toLowerCase());
-  for (const [pattern, replacement] of CLIENT_OCR_TYPOS) {
-    cleaned = cleaned.replace(pattern, replacement);
-  }
-  if (isUniformCase) {
-    cleaned = cleaned
-      .toLowerCase()
-      .replace(/(^|[\s\-/(])([a-z])/g, (_m, sep, ch) => `${sep}${ch.toUpperCase()}`);
-  } else {
-    cleaned = cleaned.replace(/(^|[\s\-/(])([a-z])/g, (_m, sep, ch) => `${sep}${ch.toUpperCase()}`);
-  }
-  return cleaned.replace(/\b(\d+)l\b/g, '$1L');
-}
-
-function isValidNumberValue(val, stripCurrency = false) {
-  let str = String(val ?? '').trim();
-  if (!str || str === '?' || str.toLowerCase() === 'tbd') return false;
-  if (stripCurrency) str = str.replace(/[^0-9.\-]/g, '');
-  if (!str) return false;
-  const num = Number(str);
-  return !Number.isNaN(num) && Number.isFinite(num) && num >= 0;
-}
-
-function isValidExpiryValue(val) {
-  const str = String(val ?? '').trim();
-  if (!str || str === '?' || str.toLowerCase() === 'tbd') return false;
-  const lower = str.toLowerCase();
-  if (lower === 'na' || lower === 'n/a' || str === '-') return true;
-  const num = Number(str);
-  return !Number.isNaN(num) && Number.isFinite(num) && num >= 0;
-}
-
-function splitClientLine(line) {
-  if (line.includes('\t') || line.includes(';') || line.includes(',')) {
-    const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
-    return line.split(delimiter).map((p) => p.trim());
-  }
-  const pairMatch = line.match(/^([A-Za-z][A-Za-z0-9\s()\-&/'.]+?)\s*[:\-]?\s+(\d+(?:\.\d+)?)$/);
-  if (pairMatch) {
-    return [pairMatch[1].trim(), pairMatch[2].trim()];
-  }
-  return [line.trim()];
+function rowObjectToInputValues(row) {
+  return [
+    row.name || '',
+    row.stock !== null && row.stock !== undefined ? String(row.stock) : '',
+    row.dailyVelocity !== null && row.dailyVelocity !== undefined ? String(row.dailyVelocity) : '',
+    row.isNonPerishable ? 'NA' : row.daysToExpiry !== null && row.daysToExpiry !== undefined ? String(row.daysToExpiry) : '',
+    row.price !== null && row.price !== undefined ? row.price.toFixed(2) : '',
+  ];
 }
 
 function evaluateRowValues(vals) {
   const [name, stock, dailyVelocity, expiry, price] = vals;
   const missing = [];
-  if (!String(name || '').trim()) missing.push('name');
-  if (!isValidNumberValue(stock)) missing.push('stock');
-  if (!isValidNumberValue(dailyVelocity)) missing.push('dailyVelocity');
-  if (!isValidExpiryValue(expiry)) missing.push('daysToExpiry');
-  if (!isValidNumberValue(price, true)) missing.push('price');
+  if (!Parser.sanitizeText(String(name || ''), 80)) missing.push('name');
+  if (Parser.parseOptionalNumber(stock) === null) missing.push('stock');
+  if (Parser.parseOptionalNumber(dailyVelocity) === null) missing.push('dailyVelocity');
+  if (Parser.parseExpiryCell(expiry).missing) missing.push('daysToExpiry');
+  if (Parser.parseOptionalNumber(price, true) === null) missing.push('price');
   return missing;
-}
-
-function parseClientRows(rawText) {
-  const lines = String(rawText || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith('#'));
-
-  const rows = [];
-  for (const line of lines) {
-    const parts = splitClientLine(line);
-    const firstLower = (parts[0] || '').toLowerCase();
-    if (firstLower === 'item' || firstLower === 'item name' || firstLower === 'name') continue;
-    if (parts.length < 2 && !parts[0]) continue;
-
-    const vals = [
-      normalizeClientItemName(parts[0] || ''),
-      (parts[1] ?? '').trim(),
-      (parts[2] ?? '').trim(),
-      (parts[3] ?? '').trim(),
-      (parts[4] ?? '').replace(/[^0-9.\-]/g, '').trim(),
-    ];
-    const missingFields = evaluateRowValues(vals);
-    rows.push({ vals, missingFields });
-  }
-  return rows;
-}
-
-function formatClientRowsToCsv(rows) {
-  return rows.map((row) => row.vals.join(', ')).join('\n');
-}
-
-function mergeImportedInventory(existingRaw, incomingRaw, shouldAppend = true) {
-  const incomingRows = parseClientRows(incomingRaw);
-  if (!shouldAppend) {
-    return {
-      mergedText: incomingRows.length > 0 ? formatClientRowsToCsv(incomingRows) : String(incomingRaw || '').trim(),
-      addedCount: incomingRows.length,
-      totalCount: incomingRows.length,
-    };
-  }
-
-  const existingRows = parseClientRows(existingRaw);
-  const merged = [...existingRows];
-  let addedCount = 0;
-
-  for (const inc of incomingRows) {
-    const incName = (inc.vals[0] || '').toLowerCase();
-    const incStock = inc.vals[1] || '';
-    const incPrice = inc.vals[4] || '';
-    const isExactDuplicate = merged.some(
-      (ex) =>
-        (ex.vals[0] || '').toLowerCase() === incName &&
-        (ex.vals[1] || '') === incStock &&
-        (ex.vals[4] || '') === incPrice
-    );
-    if (!isExactDuplicate) {
-      merged.push(inc);
-      addedCount++;
-    }
-  }
-
-  return {
-    mergedText: formatClientRowsToCsv(merged),
-    addedCount,
-    totalCount: merged.length,
-  };
 }
 
 function setConfidenceBadge(label, level) {
@@ -260,6 +140,7 @@ function openFieldEditor() {
   structuredEditor.hidden = false;
   addRowBtn.hidden = false;
   toggleGridBtn.textContent = 'Hide Field Editor';
+  toggleGridBtn.setAttribute('aria-expanded', 'true');
 }
 
 function updateRowVisualState(tr) {
@@ -342,10 +223,10 @@ function appendGridRow(vals = ['', '', '', '', '']) {
 
 function populateGridFromTextarea() {
   if (!structuredTbody) return;
-  structuredTbody.innerHTML = '';
-  const rows = parseClientRows(rawInput.value);
+  structuredTbody.replaceChildren();
+  const rows = Parser.parseInventoryRows(rawInput.value);
   for (const row of rows) {
-    appendGridRow(row.vals);
+    appendGridRow(rowObjectToInputValues(row));
   }
 }
 
@@ -365,7 +246,17 @@ function updateQuickFillButtons(missingExpiryCount, missingFieldCount) {
 
 function updateParserPreview() {
   const previewEl = document.getElementById('parser-preview');
-  const rows = parseClientRows(rawInput.value);
+  let rows = [];
+  try {
+    rows = Parser.parseInventoryRows(rawInput.value);
+  } catch (err) {
+    if (previewEl) {
+      previewEl.className = 'parser-preview parser-warn';
+      previewEl.textContent = `⚠ ${err.message}`;
+    }
+    analyzeBtn.disabled = true;
+    return { rows: [], missingFieldCount: 1, incompleteRowCount: 0 };
+  }
 
   const incompleteRows = rows.filter((r) => r.missingFields.length > 0);
   const missingFieldCount = rows.reduce((sum, r) => sum + r.missingFields.length, 0);
@@ -434,7 +325,7 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
 
 function renderAlertsTable(analysis) {
   const tbody = document.getElementById('alerts-tbody');
-  tbody.innerHTML = '';
+  tbody.replaceChildren();
 
   const flaggedRows = [
     ...analysis.expiringSoon.map((i) => ({ ...i, category: 'Expiring Soon', tagClass: 'tag-expiring' })),
@@ -487,12 +378,12 @@ function renderAlertsTable(analysis) {
 }
 
 function buildReserveQrUrl(shopName, analysis) {
-  const safeShop = (shopName || 'Neighborhood Store').trim();
+  const safeShop = Parser.sanitizeText(shopName || 'Neighborhood Store', 60) || 'Neighborhood Store';
   const clearanceItems = [...analysis.expiringSoon, ...analysis.deadStock].slice(0, 3);
   const itemSummary =
     clearanceItems.length > 0
       ? clearanceItems.map((i) => `${i.name} (${i.recommendedDiscountPct}% OFF)`).join(', ')
-      : 'today’s fresh specials';
+      : "today's fresh specials";
   const reserveText = `Hi ${safeShop}! RESERVE my clearance items: ${itemSummary}`;
   return `https://wa.me/?text=${encodeURIComponent(reserveText)}`;
 }
@@ -500,7 +391,8 @@ function buildReserveQrUrl(shopName, analysis) {
 function renderPosterQrCode(reserveUrl) {
   if (!posterQrContainer || !window.ShelfPulseQR) return;
   posterQrContainer.dataset.qrUrl = reserveUrl;
-  posterQrContainer.innerHTML = window.ShelfPulseQR.renderSvg(reserveUrl, 96);
+  const svgEl = window.ShelfPulseQR.renderSvgElement(document, reserveUrl, 96);
+  posterQrContainer.replaceChildren(svgEl);
 }
 
 async function handleAnalyze(event) {
@@ -557,11 +449,6 @@ async function handleAnalyze(event) {
 
     renderAlertsTable(analysis);
 
-    const aiSourceBadge = document.getElementById('ai-source-badge');
-    if (aiSourceBadge) {
-      aiSourceBadge.textContent =
-        campaign.source === 'gemini-ai' ? 'Generated by Gemini' : 'AI Merchandising Engine';
-    }
     const whatsappEl = document.getElementById('whatsapp-output');
     whatsappEl.value = campaign.whatsappMessage;
     whatsappEl.style.height = 'auto';
@@ -569,11 +456,12 @@ async function handleAnalyze(event) {
     document.getElementById('share-whatsapp-link').href =
       `https://wa.me/?text=${encodeURIComponent(campaign.whatsappMessage)}`;
 
-    document.getElementById('poster-shop-label').textContent = shopNameInput.value.toUpperCase();
+    const safeShopTitle = Parser.sanitizeText(shopNameInput.value, 60) || 'NEIGHBORHOOD STORE';
+    document.getElementById('poster-shop-label').textContent = safeShopTitle.toUpperCase();
     document.getElementById('poster-headline').textContent = campaign.posterHeadline;
     document.getElementById('poster-subheadline').textContent = campaign.posterSubheadline;
     document.getElementById('poster-cta').textContent = campaign.posterCallToAction;
-    renderPosterQrCode(buildReserveQrUrl(shopNameInput.value, analysis));
+    renderPosterQrCode(buildReserveQrUrl(safeShopTitle, analysis));
 
     statusBanner.textContent = 'Campaign ready! Share on WhatsApp or print your counter sign.';
   } catch (err) {
@@ -621,7 +509,7 @@ if (fileInput) {
       // Direct text/CSV/TSV spreadsheet import
       if (file.type === 'text/csv' || file.type === 'text/tab-separated-values' || /\.(csv|tsv|txt)$/i.test(file.name)) {
         const text = await file.text();
-        const merged = mergeImportedInventory(rawInput.value, text, shouldAppend);
+        const merged = Parser.mergeInventoryRows(rawInput.value, text, shouldAppend);
         rawInput.value = merged.mergedText;
         const check = updateParserPreview();
         const verb = shouldAppend ? `${merged.addedCount} appended (${check.rows.length} total)` : `${check.rows.length} imported`;
@@ -671,10 +559,12 @@ if (fileInput) {
         throw new Error(data.error || 'Document extraction failed.');
       }
 
-      const merged = mergeImportedInventory(rawInput.value, data.extractedText, shouldAppend);
+      const merged = Parser.mergeInventoryRows(rawInput.value, data.extractedText, shouldAppend);
       rawInput.value = merged.mergedText;
       const check = updateParserPreview();
-      const verb = shouldAppend ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)` : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
+      const verb = shouldAppend
+        ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
+        : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
 
       setConfidenceBadge(
         check.missingFieldCount === 0
@@ -716,7 +606,7 @@ if (fillExpiryBtn) {
       const trs = Array.from(structuredTbody.querySelectorAll('tr'));
       for (const tr of trs) {
         const expiryInput = tr.querySelectorAll('input')[3];
-        if (expiryInput && !isValidExpiryValue(expiryInput.value)) {
+        if (expiryInput && Parser.parseExpiryCell(expiryInput.value).missing) {
           expiryInput.value = defaults.expiry;
         }
       }
@@ -740,10 +630,10 @@ if (autoFillRunBtn) {
       const trs = Array.from(structuredTbody.querySelectorAll('tr'));
       for (const tr of trs) {
         const inputs = tr.querySelectorAll('input');
-        if (inputs[1] && !isValidNumberValue(inputs[1].value)) inputs[1].value = '10';
-        if (inputs[2] && !isValidNumberValue(inputs[2].value)) inputs[2].value = defaults.dailyVelocity;
-        if (inputs[3] && !isValidExpiryValue(inputs[3].value)) inputs[3].value = defaults.expiry;
-        if (inputs[4] && !isValidNumberValue(inputs[4].value, true)) inputs[4].value = defaults.price;
+        if (inputs[1] && Parser.parseOptionalNumber(inputs[1].value) === null) inputs[1].value = '10';
+        if (inputs[2] && Parser.parseOptionalNumber(inputs[2].value) === null) inputs[2].value = defaults.dailyVelocity;
+        if (inputs[3] && Parser.parseExpiryCell(inputs[3].value).missing) inputs[3].value = defaults.expiry;
+        if (inputs[4] && Parser.parseOptionalNumber(inputs[4].value, true) === null) inputs[4].value = defaults.price;
       }
       syncTextareaFromGrid();
       await handleAnalyze();
@@ -773,6 +663,7 @@ if (toggleGridBtn) {
     structuredEditor.hidden = !opening;
     addRowBtn.hidden = !opening;
     toggleGridBtn.textContent = opening ? 'Hide Field Editor' : '✎ Fill / Edit Individual Fields';
+    toggleGridBtn.setAttribute('aria-expanded', String(opening));
   });
 }
 

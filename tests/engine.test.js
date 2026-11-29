@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   parseRawInventory,
   parseInventoryRows,
+  mergeInventoryRows,
   normalizeItemName,
   analyzeInventory,
   sanitizeText,
@@ -19,13 +20,14 @@ const {
 const qrCode = require('../public/qrCode');
 const app = require('../server');
 
-test('sanitizeText strips control characters and enforces max length', () => {
-  const dirty = '  Fresh Bread\u0000\u0007  ';
-  assert.equal(sanitizeText(dirty, 20), 'Fresh Bread');
+test('sanitizeText strips control characters, HTML/XSS tags, and enforces max length', () => {
+  const dirty = '  <script>alert(1)</script>Fresh <b>Bread</b>\u0000\u0007  ';
+  assert.equal(sanitizeText(dirty, 30), 'Fresh Bread');
+  assert.equal(sanitizeText('<img src=x onerror=alert(1)>Croissant', 40), 'Croissant');
   assert.equal(sanitizeText('abcdefghij', 5), 'abcde');
 });
 
-test('parseRawInventory parses valid CSV lines and skips headers/comments', () => {
+test('parseRawInventory parses CSV, TSV, and semicolon lines while skipping headers and comments', () => {
   const raw = [
     '# Morning stock check',
     'Item, Stock, Daily Sales, Days to Expiry, Price',
@@ -43,10 +45,15 @@ test('parseRawInventory parses valid CSV lines and skips headers/comments', () =
   assert.equal(items[2].price, 18);
 });
 
-test('parseRawInventory throws on empty or malformed input', () => {
+test('parseRawInventory rejects empty, malformed, negative, incomplete, and oversized inputs', () => {
   assert.throws(() => parseRawInventory(''), /cannot be empty/i);
   assert.throws(() => parseRawInventory('invalid single column'), /could not parse/i);
   assert.throws(() => parseRawInventory('Almond Croissant, 10, , , '), /complete highlighted fields/i);
+  assert.throws(() => parseRawInventory('Negative Stock, -5, 2, 3, 4.00'), /complete highlighted fields/i);
+  assert.throws(() => parseRawInventory('Negative Sales, 10, -2, 3, 4.00'), /complete highlighted fields/i);
+  assert.throws(() => parseRawInventory('Negative Expiry, 10, 2, -1, 4.00'), /complete highlighted fields/i);
+  assert.throws(() => parseRawInventory('Negative Price, 10, 2, 3, -4.00'), /complete highlighted fields/i);
+  assert.throws(() => parseRawInventory('a'.repeat(15001)), /exceeds maximum allowed length/i);
 });
 
 test('normalizeItemName fixes OCR typos and parseInventoryRows preserves partial rows with missingFields', () => {
@@ -69,7 +76,36 @@ test('normalizeItemName fixes OCR typos and parseInventoryRows preserves partial
   assert.deepEqual(partial[2].missingFields, []);
 });
 
-test('analyzeInventory accurately identifies expiring, dead stock, stockout risks, and bundles', () => {
+test('mergeInventoryRows appends new rows, deduplicates exact matches, and preserves distinct quantities', () => {
+  const existing = [
+    'Organic Whole Milk 1L, 26, 5, 3, 4.20',
+    'Hass Avocados (Ripe), 40, 8, 2, 1.80',
+  ].join('\n');
+
+  // Append 2 new partial rows -> 4 total
+  const appended = mergeInventoryRows(existing, 'ALMOND CROISSAT 10\nChocolate Croissant, 10, , , ', true);
+  assert.equal(appended.addedCount, 2);
+  assert.equal(appended.totalCount, 4);
+  assert.match(appended.mergedText, /Organic Whole Milk 1L/);
+  assert.match(appended.mergedText, /Almond Croissant, 10, , , /);
+
+  // Exact duplicate upload is deduplicated (0 added)
+  const deduped = mergeInventoryRows(appended.mergedText, 'Almond Croissant, 10, , , ', true);
+  assert.equal(deduped.addedCount, 0);
+  assert.equal(deduped.totalCount, 4);
+
+  // Same name with different stock qty is kept as distinct row
+  const distinctQty = mergeInventoryRows(appended.mergedText, 'Almond Croissant, 24, 6, 1, 4.75', true);
+  assert.equal(distinctQty.addedCount, 1);
+  assert.equal(distinctQty.totalCount, 5);
+
+  // Replace mode overwrites cleanly
+  const replaced = mergeInventoryRows(existing, 'Fresh Baguettes, 15, 5, 1, 3.50', false);
+  assert.equal(replaced.totalCount, 1);
+  assert.doesNotMatch(replaced.mergedText, /Organic Whole Milk/);
+});
+
+test('analyzeInventory identifies expiring, dead stock, stockout risks, capital at risk, and rejects negative values', () => {
   const items = [
     { name: 'Almond Croissant', stock: 20, dailyVelocity: 5, daysToExpiry: 1, price: 4.5 },
     { name: 'Truffle Oil', stock: 25, dailyVelocity: 0.2, daysToExpiry: null, price: 20 },
@@ -84,9 +120,14 @@ test('analyzeInventory accurately identifies expiring, dead stock, stockout risk
   assert.ok(result.bundleIdea);
   assert.equal(result.bundleIdea.anchorItem, 'Brioche Roll');
   assert.equal(result.bundleIdea.promoItem, 'Almond Croissant');
+
+  assert.throws(
+    () => analyzeInventory([{ name: 'Bad Item', stock: -1, dailyVelocity: 2, daysToExpiry: 2, price: 5 }]),
+    /non-negative/i
+  );
 });
 
-test('buildDeterministicCampaign produces warm natural retail copy and supports tone toggles', () => {
+test('buildDeterministicCampaign produces warm natural retail copy, supports tone toggles, and lowercases audience naturally', () => {
   const analysis = analyzeInventory([
     { name: 'Berry Muffin', stock: 15, dailyVelocity: 2, daysToExpiry: 2, price: 4.0 },
     { name: 'Almond Croissant', stock: 20, dailyVelocity: 5, daysToExpiry: 1, price: 4.5 },
@@ -98,8 +139,10 @@ test('buildDeterministicCampaign produces warm natural retail copy and supports 
     shopType: 'Bakery',
     analysis,
     tone: 'warm',
+    audience: 'Local families & students',
   });
   assert.match(warm.whatsappMessage, /Corner Bakery/);
+  assert.match(warm.whatsappMessage, /Made for local families & students/);
   assert.match(warm.whatsappMessage, /expires tomorrow/);
   assert.match(warm.whatsappMessage, /last day — baked fresh!/);
   assert.match(warm.whatsappMessage, /only 4 days left/);
@@ -108,6 +151,7 @@ test('buildDeterministicCampaign produces warm natural retail copy and supports 
   assert.equal(analysis.expiringSoon[0].wasteRatioPct, 73);
   assert.equal(analysis.expiringSoon[0].dealTierLabel, 'Clearance Flash Deal');
   assert.match(warm.posterHeadline, /50% OFF/);
+  assert.equal(formatAudienceForPhrase('VIP regulars'), 'VIP regulars');
 
   const urgent = buildDeterministicCampaign({
     shopName: 'Corner Bakery',
@@ -126,19 +170,8 @@ test('buildDeterministicCampaign produces warm natural retail copy and supports 
     audience: 'Morning commuters & students',
   });
   assert.equal(vip.tone, 'vip');
-  assert.equal(vip.audience, 'Morning commuters & students');
   assert.match(vip.whatsappMessage, /VIP Regulars Early Access/);
   assert.match(vip.whatsappMessage, /for morning commuters & students/);
-
-  const warmAudience = buildDeterministicCampaign({
-    shopName: 'Corner Bakery',
-    shopType: 'Bakery',
-    analysis,
-    tone: 'warm',
-    audience: 'Local families & students',
-  });
-  assert.match(warmAudience.whatsappMessage, /Made for local families & students/);
-  assert.equal(formatAudienceForPhrase('VIP regulars'), 'VIP regulars');
 });
 
 test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
@@ -149,10 +182,15 @@ test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemi
   assert.match(studioUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent\?key=/);
 });
 
-test('extractInventoryFromFile rejects unsupported MIME types and falls back cleanly without API key', async () => {
+test('extractInventoryFromFile validates MIME type, rejects oversized uploads, and returns partial rows cleanly', async () => {
   await assert.rejects(
     () => extractInventoryFromFile({ base64Data: 'abc', mimeType: 'application/zip', fileName: 'test.zip' }),
     /unsupported file type/i
+  );
+
+  await assert.rejects(
+    () => extractInventoryFromFile({ base64Data: 'A'.repeat(5_500_001), mimeType: 'image/jpeg', fileName: 'huge.jpg' }),
+    /too large/i
   );
 
   const prevKey = process.env.GEMINI_API_KEY;
@@ -180,7 +218,6 @@ test('qrCode generates a valid ISO/IEC 18004 QR matrix and SVG for WhatsApp rese
   const matrix = qrCode.generateMatrix(url);
   assert.ok(matrix.version >= 1 && matrix.version <= 10);
   assert.equal(matrix.size, matrix.version * 4 + 17);
-  // Top-left finder core and dark module invariants
   assert.equal(matrix.modules[0][0], 1);
   assert.equal(matrix.modules[3][3], 1);
   assert.equal(matrix.modules[matrix.size - 8][8], 1);
@@ -215,7 +252,7 @@ test('extractTextFromPdfBuffer and parsePdfTableText extract compressed PDF stoc
   assert.equal(result.extractedText, csvRows);
 });
 
-test('POST /api/analyze returns 200 with structured analysis and campaign', async () => {
+test('POST /api/analyze sets security headers, sanitizes XSS, and returns structured analysis + campaign', async () => {
   const server = app.listen(0);
   const { port } = server.address();
 
@@ -224,7 +261,7 @@ test('POST /api/analyze returns 200 with structured analysis and campaign', asyn
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        shopName: 'Test Market',
+        shopName: '<script>alert(1)</script>Test Market',
         shopType: 'Grocery Store',
         audience: 'Local families',
         rawInventory: 'Milk, 20, 4, 2, 3.50\nEggs, 5, 8, 7, 5.00',
@@ -232,10 +269,16 @@ test('POST /api/analyze returns 200 with structured analysis and campaign', asyn
     });
 
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-powered-by'), null);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.match(res.headers.get('content-security-policy') || '', /script-src 'self'/);
+
     const body = await res.json();
     assert.equal(body.analysis.summary.expiringCount, 1);
     assert.equal(body.analysis.summary.stockoutCount, 1);
     assert.ok(body.campaign.whatsappMessage.includes('Test Market'));
+    assert.ok(!body.campaign.whatsappMessage.includes('<script>'));
     assert.ok(body.campaign.whatsappMessage.includes('Made for local families'));
   } finally {
     server.close();
@@ -262,6 +305,7 @@ test('POST /api/extract-document validates MIME type and returns extracted inven
     assert.equal(okRes.status, 200);
     const body = await okRes.json();
     assert.ok(typeof body.extractedText === 'string' && body.extractedText.length > 0);
+    assert.ok(Array.isArray(body.rows) && body.rows.length > 0);
   } finally {
     server.close();
   }
