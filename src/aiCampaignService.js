@@ -16,7 +16,7 @@ const {
 } = require('../public/inventoryParser');
 
 const VISION_MODEL = 'gemini-flash-latest';
-const VISION_MAX_OUTPUT_TOKENS = 512;
+const VISION_MAX_OUTPUT_TOKENS = 1536;
 const MAX_CACHE_ENTRIES = 200;
 
 const ALLOWED_MIME_TYPES = new Set([

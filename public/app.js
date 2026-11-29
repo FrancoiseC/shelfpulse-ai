@@ -995,7 +995,10 @@ async function processUploadedFile(file, { startNewBusiness = false } = {}) {
     // Client-side canvas compression for images (max 1024px, JPEG 0.8) before sending to /api/parse
     const { base64Data, mimeType } = await compressImageToBase64(file);
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 25000);
     const response = await fetch('/api/parse', {
+      signal: controller.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -1006,6 +1009,7 @@ async function processUploadedFile(file, { startNewBusiness = false } = {}) {
       }),
     });
 
+    clearTimeout(timeoutId);
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || 'Document extraction failed.');
