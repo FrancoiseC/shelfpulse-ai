@@ -390,7 +390,7 @@ test('POST /api/parse caches duplicate uploads and enforces IP rate limit with f
     const first = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.0.9' },
-      body: JSON.stringify({ base64Data: 'Y2FjaGUtdGVzdA==', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
+      body: JSON.stringify({ base64Data: 'iVBORw0KGgpjYWNoZS10ZXN0', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
     });
     assert.equal(first.status, 200);
     assert.equal(first.headers.get('x-shelfpulse-cache'), null);
@@ -398,7 +398,7 @@ test('POST /api/parse caches duplicate uploads and enforces IP rate limit with f
     const second = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.0.9' },
-      body: JSON.stringify({ base64Data: 'Y2FjaGUtdGVzdA==', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
+      body: JSON.stringify({ base64Data: 'iVBORw0KGgpjYWNoZS10ZXN0', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
     });
     assert.equal(second.status, 200);
     assert.equal(second.headers.get('x-shelfpulse-cache'), 'HIT');
@@ -409,14 +409,14 @@ test('POST /api/parse caches duplicate uploads and enforces IP rate limit with f
       const r = await fetch(`http://127.0.0.1:${port}/api/parse`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-        body: JSON.stringify({ base64Data: 'Y2FjaGUtdGVzdA==', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
+        body: JSON.stringify({ base64Data: 'iVBORw0KGgpjYWNoZS10ZXN0', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
       });
       assert.equal(r.status, 200);
     }
     const blocked = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-      body: JSON.stringify({ base64Data: 'Y2FjaGUtdGVzdA==', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
+      body: JSON.stringify({ base64Data: 'iVBORw0KGgpjYWNoZS10ZXN0', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
     });
     assert.equal(blocked.status, 429);
     const blockedBody = await blocked.json();
@@ -426,11 +426,42 @@ test('POST /api/parse caches duplicate uploads and enforces IP rate limit with f
     const sampleRes = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': testIp },
-      body: JSON.stringify({ base64Data: 'ZmFrZQ==', mimeType: 'image/jpeg', fileName: 'sample-stock-note.jpg' }),
+      body: JSON.stringify({ base64Data: '/9j/4HNhbXBsZQ==', mimeType: 'image/jpeg', fileName: 'sample-stock-note.jpg' }),
     });
     assert.equal(sampleRes.status, 200);
   } finally {
     app.visionRateLimiter.reset();
+    server.close();
+  }
+});
+
+test('securityMiddleware enforces magic-byte file signatures and defense-in-depth headers', async () => {
+  const { verifyBinaryFileSignature } = require('../src/securityMiddleware');
+  const fakeJpegBase64 = Buffer.from('not-a-real-jpeg-file').toString('base64');
+  const invalidCheck = verifyBinaryFileSignature(fakeJpegBase64, 'image/jpeg');
+  assert.equal(invalidCheck.valid, false);
+
+  const validPdfBase64 = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj').toString('base64');
+  const validCheck = verifyBinaryFileSignature(validPdfBase64, 'application/pdf');
+  assert.equal(validCheck.valid, true);
+
+  const server = app.listen(0);
+  const { port } = server.address();
+  try {
+    const spoofRes = await fetch(`http://127.0.0.1:${port}/api/parse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'spoof.jpg',
+        mimeType: 'image/jpeg',
+        base64Data: fakeJpegBase64,
+      }),
+    });
+    assert.equal(spoofRes.status, 400);
+    assert.ok(spoofRes.headers.get('strict-transport-security'));
+    assert.equal(spoofRes.headers.get('cross-origin-opener-policy'), 'same-origin');
+    assert.ok(spoofRes.headers.get('permissions-policy'));
+  } finally {
     server.close();
   }
 });

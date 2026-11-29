@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/engine.test.js"
+    "test": "node --test tests/engine.test.js",
+    "lint": "node scripts/lint.js",
+    "check": "npm run lint && npm test"
   },
   "dependencies": {
     "@google/genai": "^2.32.0",
