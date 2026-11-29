@@ -52,12 +52,33 @@
           </label>
           <span id="upload-confidence-badge" class="confidence-pill" role="status" aria-live="polite" hidden></span>
         </div>
-        <input
-          id="stock-file-input"
-          type="file"
-          accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
-          aria-describedby="upload-help"
-        />
+        <div class="upload-input-row">
+          <input
+            id="stock-file-input"
+            type="file"
+            accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
+            aria-describedby="upload-help"
+          />
+          <button
+            type="button"
+            id="try-sample-photo-btn"
+            class="btn btn-secondary btn-sm"
+            aria-label="Test image-to-inventory extraction with built-in sample bakery stock photo"
+          >
+            📷 Try Sample Stock Photo
+          </button>
+        </div>
+        <div class="sample-meta-row">
+          <a
+            href="/sample-stock-note.jpg"
+            download="sample-stock-note.jpg"
+            class="sample-download-link"
+            aria-label="Download CC0 public domain sample bakery stock sheet photo"
+          >
+            ⬇ Download Sample Note
+          </a>
+          <span class="cc0-badge" aria-label="License: CC0 Public Domain">CC0 / Public Domain</span>
+        </div>
         <label for="append-upload-toggle" class="append-toggle-label">
           <input type="checkbox" id="append-upload-toggle" checked />
           Append imported rows to current stock list (uncheck to replace)

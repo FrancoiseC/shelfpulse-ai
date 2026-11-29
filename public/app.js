@@ -495,100 +495,126 @@ document.getElementById('print-poster-btn').addEventListener('click', () => {
 });
 
 const fileInput = document.getElementById('stock-file-input');
+const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
+
+async function processUploadedFile(file) {
+  if (!file) return;
+
+  statusBanner.textContent = `Reading "${file.name}" and extracting stock rows...`;
+
+  try {
+    const shouldAppend = !appendUploadToggle || appendUploadToggle.checked;
+
+    // Direct text/CSV/TSV spreadsheet import
+    if (file.type === 'text/csv' || file.type === 'text/tab-separated-values' || /\.(csv|tsv|txt)$/i.test(file.name)) {
+      const text = await file.text();
+      const merged = Parser.mergeInventoryRows(rawInput.value, text, shouldAppend);
+      rawInput.value = merged.mergedText;
+      const check = updateParserPreview();
+      const verb = shouldAppend ? `${merged.addedCount} appended (${check.rows.length} total)` : `${check.rows.length} imported`;
+
+      if (check.missingFieldCount > 0) {
+        openFieldEditor();
+        setConfidenceBadge(
+          `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
+          'warn'
+        );
+        statusBanner.textContent = `Loaded "${file.name}" (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
+        return;
+      }
+      if (structuredEditor && !structuredEditor.hidden) {
+        populateGridFromTextarea();
+      }
+      setConfidenceBadge(`✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Exact CSV Match`, 'high');
+      statusBanner.textContent = `Loaded spreadsheet "${file.name}" (${verb}). Running analysis...`;
+      await handleAnalyze();
+      return;
+    }
+
+    // Photo or PDF multimodal extraction
+    const base64Data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const commaIdx = result.indexOf(',');
+        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Could not read selected file.'));
+      reader.readAsDataURL(file);
+    });
+
+    const response = await fetch('/api/extract-document', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base64Data,
+        mimeType: file.type || 'image/jpeg',
+        fileName: file.name,
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(data.error || 'Document extraction failed.');
+    }
+
+    const merged = Parser.mergeInventoryRows(rawInput.value, data.extractedText, shouldAppend);
+    rawInput.value = merged.mergedText;
+    const check = updateParserPreview();
+    const verb = shouldAppend
+      ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
+      : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
+
+    setConfidenceBadge(
+      check.missingFieldCount === 0
+        ? `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze`
+        : `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
+      check.missingFieldCount === 0 ? 'high' : 'warn'
+    );
+
+    if (check.missingFieldCount > 0) {
+      openFieldEditor();
+      statusBanner.textContent = `From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
+      return;
+    }
+
+    if (structuredEditor && !structuredEditor.hidden) {
+      populateGridFromTextarea();
+    }
+    statusBanner.textContent = `From "${file.name}": ${verb}. Running analysis...`;
+    await handleAnalyze();
+  } catch (err) {
+    setConfidenceBadge('Extraction Failed', 'warn');
+    statusBanner.textContent = err.message;
+  } finally {
+    if (fileInput) fileInput.value = '';
+  }
+}
 
 if (fileInput) {
   fileInput.addEventListener('change', async (event) => {
     const file = event.target.files && event.target.files[0];
-    if (!file) return;
+    await processUploadedFile(file);
+  });
+}
 
-    statusBanner.textContent = `Reading "${file.name}" and extracting stock rows...`;
-
+if (trySamplePhotoBtn) {
+  trySamplePhotoBtn.addEventListener('click', async () => {
+    trySamplePhotoBtn.disabled = true;
+    statusBanner.textContent = 'Loading built-in CC0 sample stock sheet photo...';
     try {
-      const shouldAppend = !appendUploadToggle || appendUploadToggle.checked;
-
-      // Direct text/CSV/TSV spreadsheet import
-      if (file.type === 'text/csv' || file.type === 'text/tab-separated-values' || /\.(csv|tsv|txt)$/i.test(file.name)) {
-        const text = await file.text();
-        const merged = Parser.mergeInventoryRows(rawInput.value, text, shouldAppend);
-        rawInput.value = merged.mergedText;
-        const check = updateParserPreview();
-        const verb = shouldAppend ? `${merged.addedCount} appended (${check.rows.length} total)` : `${check.rows.length} imported`;
-
-        if (check.missingFieldCount > 0) {
-          openFieldEditor();
-          setConfidenceBadge(
-            `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
-            'warn'
-          );
-          statusBanner.textContent = `Loaded "${file.name}" (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
-          return;
-        }
-        if (structuredEditor && !structuredEditor.hidden) {
-          populateGridFromTextarea();
-        }
-        setConfidenceBadge(`✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Exact CSV Match`, 'high');
-        statusBanner.textContent = `Loaded spreadsheet "${file.name}" (${verb}). Running analysis...`;
-        await handleAnalyze();
-        return;
+      const res = await fetch('/sample-stock-note.jpg');
+      if (!res.ok) {
+        throw new Error('Could not load sample stock note photo.');
       }
-
-      // Photo or PDF multimodal extraction
-      const base64Data = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const commaIdx = result.indexOf(',');
-          resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('Could not read selected file.'));
-        reader.readAsDataURL(file);
-      });
-
-      const response = await fetch('/api/extract-document', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          base64Data,
-          mimeType: file.type,
-          fileName: file.name,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Document extraction failed.');
-      }
-
-      const merged = Parser.mergeInventoryRows(rawInput.value, data.extractedText, shouldAppend);
-      rawInput.value = merged.mergedText;
-      const check = updateParserPreview();
-      const verb = shouldAppend
-        ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
-        : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
-
-      setConfidenceBadge(
-        check.missingFieldCount === 0
-          ? `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze`
-          : `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
-        check.missingFieldCount === 0 ? 'high' : 'warn'
-      );
-
-      if (check.missingFieldCount > 0) {
-        openFieldEditor();
-        statusBanner.textContent = `From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
-        return;
-      }
-
-      if (structuredEditor && !structuredEditor.hidden) {
-        populateGridFromTextarea();
-      }
-      statusBanner.textContent = `From "${file.name}": ${verb}. Running analysis...`;
-      await handleAnalyze();
+      const blob = await res.blob();
+      const sampleFile = new File([blob], 'sample-stock-note.jpg', { type: 'image/jpeg' });
+      await processUploadedFile(sampleFile);
     } catch (err) {
-      setConfidenceBadge('Extraction Failed', 'warn');
+      setConfidenceBadge('Sample Load Failed', 'warn');
       statusBanner.textContent = err.message;
     } finally {
-      fileInput.value = '';
+      trySamplePhotoBtn.disabled = false;
     }
   });
 }

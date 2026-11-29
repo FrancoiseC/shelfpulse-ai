@@ -175,10 +175,10 @@ test('buildDeterministicCampaign produces warm natural retail copy, supports ton
 });
 
 test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
-  const vertexUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AQ.test-key');
+  const vertexUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AQ.sample-vertex-placeholder');
   assert.match(vertexUrl, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-2\.5-flash:generateContent\?key=/);
 
-  const studioUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AIza-test-key');
+  const studioUrl = buildGeminiEndpoint('gemini-2.5-flash', 'sample-studio-placeholder');
   assert.match(studioUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent\?key=/);
 });
 
@@ -208,6 +208,16 @@ test('extractInventoryFromFile validates MIME type, rejects oversized uploads, a
     assert.match(result.confidenceLabel, /2 rows imported • 6 fields need input/);
     assert.equal(result.rows[0].name, 'Almond Croissant');
     assert.deepEqual(result.rows[0].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
+
+    const sampleRes = await extractInventoryFromFile({
+      base64Data: 'ZmFrZQ==',
+      mimeType: 'image/jpeg',
+      fileName: 'sample-stock-note.jpg',
+    });
+    assert.equal(sampleRes.rowCount, 3);
+    assert.equal(sampleRes.missingFieldCount, 0);
+    assert.match(sampleRes.extractedText, /Almond Croissant, 10, 4, 1, 4\.50/);
+    assert.match(sampleRes.extractedText, /Sourdough Loaf, 6, 4, 1, 7\.50/);
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }

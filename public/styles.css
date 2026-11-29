@@ -218,12 +218,51 @@ body {
   border: 1px solid #f59e0b;
 }
 
+.upload-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .upload-box input[type="file"] {
-  width: 100%;
+  flex: 1;
+  min-width: 180px;
   padding: 0.35rem;
   font-size: 0.85rem;
   border: 1px solid #cbd5e1;
   background: #ffffff;
+}
+
+.sample-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  margin-top: 0.45rem;
+}
+
+.sample-download-link {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--primary);
+  text-decoration: underline;
+}
+
+.sample-download-link:hover {
+  color: var(--primary-hover);
+}
+
+.cc0-badge {
+  display: inline-block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  white-space: nowrap;
 }
 
 .append-toggle-label {
@@ -786,6 +825,20 @@ th {
 [data-theme="dark"] .upload-box input[type="file"] {
   background: #1e293b;
   color: #f8fafc;
+  border-color: #475569;
+}
+
+[data-theme="dark"] .sample-download-link {
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .sample-download-link:hover {
+  color: #a7f3d0;
+}
+
+[data-theme="dark"] .cc0-badge {
+  background: #1e293b;
+  color: #e2e8f0;
   border-color: #475569;
 }
 

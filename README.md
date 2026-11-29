@@ -105,10 +105,10 @@ Open http://localhost:8080 in your browser.
 Copy `.env.example` to `.env` (never commit `.env`):
 ```env
 PORT=8080
-GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_API_KEY=your_api_key_here
 GEMINI_MODEL=gemini-2.5-flash
 ```
-- Supports both Google AI Studio (`AIza...`) and Vertex AI Express (`AQ....`) keys.
+- Supports both Google AI Studio and Vertex AI Express API keys, accessed strictly server-side in `src/aiCampaignService.js`.
 - Without a key (or on network/API failure), ShelfPulse AI automatically runs its built-in deterministic merchandising engine and native PDF parser so demos never break.
 
 ---
