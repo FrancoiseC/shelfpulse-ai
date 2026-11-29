@@ -53,9 +53,18 @@ function buildDeterministicCampaign({ shopName, shopType, analysis }) {
   };
 }
 
+function buildGeminiEndpoint(model, apiKey) {
+  const encodedModel = encodeURIComponent(model);
+  const encodedKey = encodeURIComponent(apiKey);
+  if (apiKey.startsWith('AQ.')) {
+    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent?key=${encodedKey}`;
+  }
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent?key=${encodedKey}`;
+}
+
 async function generateNeighborhoodCampaign({ shopName, shopType, analysis }) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
 
   if (!apiKey || apiKey === 'your_gemini_api_key_here') {
     return buildDeterministicCampaign({ shopName, shopType, analysis });
@@ -83,15 +92,12 @@ Return ONLY valid JSON with these exact string keys:
 }`;
 
   try {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      model
-    )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
+    const endpoint = buildGeminiEndpoint(model, apiKey);
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.4,
           responseMimeType: 'application/json',
@@ -129,5 +135,6 @@ Return ONLY valid JSON with these exact string keys:
 
 module.exports = {
   buildDeterministicCampaign,
+  buildGeminiEndpoint,
   generateNeighborhoodCampaign,
 };

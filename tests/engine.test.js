@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseRawInventory, analyzeInventory, sanitizeText } = require('../src/inventoryEngine');
-const { buildDeterministicCampaign } = require('../src/aiCampaignService');
+const { buildDeterministicCampaign, buildGeminiEndpoint } = require('../src/aiCampaignService');
 const app = require('../server');
 
 test('sanitizeText strips control characters and enforces max length', () => {
@@ -60,6 +60,14 @@ test('buildDeterministicCampaign produces WhatsApp and poster copy', () => {
   assert.match(campaign.whatsappMessage, /Corner Bakery/);
   assert.match(campaign.whatsappMessage, /Berry Muffin/);
   assert.match(campaign.posterHeadline, /40% OFF/);
+});
+
+test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
+  const vertexUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AQ.test-key');
+  assert.match(vertexUrl, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-2\.5-flash:generateContent\?key=/);
+
+  const studioUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AIza-test-key');
+  assert.match(studioUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent\?key=/);
 });
 
 test('POST /api/analyze returns 200 with structured analysis and campaign', async () => {
