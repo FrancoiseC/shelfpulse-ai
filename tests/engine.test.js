@@ -1,14 +1,22 @@
 const zlib = require('node:zlib');
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { parseRawInventory, analyzeInventory, sanitizeText } = require('../src/inventoryEngine');
+const {
+  parseRawInventory,
+  parseInventoryRows,
+  normalizeItemName,
+  analyzeInventory,
+  sanitizeText,
+} = require('../src/inventoryEngine');
 const {
   buildDeterministicCampaign,
   buildGeminiEndpoint,
   extractTextFromPdfBuffer,
   parsePdfTableText,
+  formatAudienceForPhrase,
   extractInventoryFromFile,
 } = require('../src/aiCampaignService');
+const qrCode = require('../public/qrCode');
 const app = require('../server');
 
 test('sanitizeText strips control characters and enforces max length', () => {
@@ -38,6 +46,27 @@ test('parseRawInventory parses valid CSV lines and skips headers/comments', () =
 test('parseRawInventory throws on empty or malformed input', () => {
   assert.throws(() => parseRawInventory(''), /cannot be empty/i);
   assert.throws(() => parseRawInventory('invalid single column'), /could not parse/i);
+  assert.throws(() => parseRawInventory('Almond Croissant, 10, , , '), /complete highlighted fields/i);
+});
+
+test('normalizeItemName fixes OCR typos and parseInventoryRows preserves partial rows with missingFields', () => {
+  assert.equal(normalizeItemName('ALMOND CROISSAT'), 'Almond Croissant');
+  assert.equal(normalizeItemName('ORGANIC WHOLE MILK 1L'), 'Organic Whole Milk 1L');
+
+  const partial = parseInventoryRows('ALMOND CROISSAT 10\nChocolate Croissant, 10, , , \nHoney Jar, 12, 0.3, NA, 14.00');
+  assert.equal(partial.length, 3);
+  assert.equal(partial[0].name, 'Almond Croissant');
+  assert.equal(partial[0].stock, 10);
+  assert.equal(partial[0].dailyVelocity, null);
+  assert.equal(partial[0].daysToExpiry, null);
+  assert.equal(partial[0].price, null);
+  assert.deepEqual(partial[0].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
+
+  assert.equal(partial[1].name, 'Chocolate Croissant');
+  assert.deepEqual(partial[1].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
+
+  assert.equal(partial[2].isNonPerishable, true);
+  assert.deepEqual(partial[2].missingFields, []);
 });
 
 test('analyzeInventory accurately identifies expiring, dead stock, stockout risks, and bundles', () => {
@@ -94,9 +123,22 @@ test('buildDeterministicCampaign produces warm natural retail copy and supports 
     shopType: 'Bakery',
     analysis,
     tone: 'vip',
+    audience: 'Morning commuters & students',
   });
   assert.equal(vip.tone, 'vip');
+  assert.equal(vip.audience, 'Morning commuters & students');
   assert.match(vip.whatsappMessage, /VIP Regulars Early Access/);
+  assert.match(vip.whatsappMessage, /for morning commuters & students/);
+
+  const warmAudience = buildDeterministicCampaign({
+    shopName: 'Corner Bakery',
+    shopType: 'Bakery',
+    analysis,
+    tone: 'warm',
+    audience: 'Local families & students',
+  });
+  assert.match(warmAudience.whatsappMessage, /Made for local families & students/);
+  assert.equal(formatAudienceForPhrase('VIP regulars'), 'VIP regulars');
 });
 
 test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
@@ -121,13 +163,30 @@ test('extractInventoryFromFile rejects unsupported MIME types and falls back cle
       mimeType: 'image/jpeg',
       fileName: 'notepad.jpg',
     });
-    assert.equal(result.source, 'fallback-extractor');
-    assert.equal(result.confidence, 'demo-preview');
-    assert.ok(result.confidenceLabel);
-    assert.match(result.extractedText, /Sourdough/);
+    assert.equal(result.source, 'partial-fallback-extractor');
+    assert.equal(result.confidence, 'needs-input');
+    assert.equal(result.rowCount, 2);
+    assert.equal(result.missingFieldCount, 6);
+    assert.match(result.confidenceLabel, /2 rows imported • 6 fields need input/);
+    assert.equal(result.rows[0].name, 'Almond Croissant');
+    assert.deepEqual(result.rows[0].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }
+});
+
+test('qrCode generates a valid ISO/IEC 18004 QR matrix and SVG for WhatsApp reservation URLs', () => {
+  const url = 'https://wa.me/?text=RESERVE%20Sunrise%20Bakery%3A%20Almond%20Croissants%20(50%25%20OFF)';
+  const matrix = qrCode.generateMatrix(url);
+  assert.ok(matrix.version >= 1 && matrix.version <= 10);
+  assert.equal(matrix.size, matrix.version * 4 + 17);
+  // Top-left finder core and dark module invariants
+  assert.equal(matrix.modules[0][0], 1);
+  assert.equal(matrix.modules[3][3], 1);
+  assert.equal(matrix.modules[matrix.size - 8][8], 1);
+
+  const svg = qrCode.renderSvg(url, 96);
+  assert.match(svg, /^<svg[^>]+viewBox="0 0 \d+ \d+"[^>]*>.*<path d="M.*<\/svg>$/);
 });
 
 test('extractTextFromPdfBuffer and parsePdfTableText extract compressed PDF stock rows natively', async () => {
@@ -167,6 +226,7 @@ test('POST /api/analyze returns 200 with structured analysis and campaign', asyn
       body: JSON.stringify({
         shopName: 'Test Market',
         shopType: 'Grocery Store',
+        audience: 'Local families',
         rawInventory: 'Milk, 20, 4, 2, 3.50\nEggs, 5, 8, 7, 5.00',
       }),
     });
@@ -176,6 +236,7 @@ test('POST /api/analyze returns 200 with structured analysis and campaign', asyn
     assert.equal(body.analysis.summary.expiringCount, 1);
     assert.equal(body.analysis.summary.stockoutCount, 1);
     assert.ok(body.campaign.whatsappMessage.includes('Test Market'));
+    assert.ok(body.campaign.whatsappMessage.includes('Made for local families'));
   } finally {
     server.close();
   }

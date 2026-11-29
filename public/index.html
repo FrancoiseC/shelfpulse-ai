@@ -5,6 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ShelfPulse AI — Smart Inventory & Local Flash Promo Engine</title>
   <link rel="stylesheet" href="/styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('shelfpulse-theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        document.documentElement.setAttribute('data-theme', saved || (prefersDark ? 'dark' : 'light'));
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -15,7 +24,18 @@
         <h1>ShelfPulse AI</h1>
         <p class="subtitle">Turn paper stock logs into zero-waste WhatsApp & in-store flash sales</p>
       </div>
-      <span class="badge" aria-label="Built for neighborhood merchants">Local Merchant Edition</span>
+      <div class="header-actions">
+        <span class="badge" aria-label="Built for neighborhood merchants">Local Merchant Edition</span>
+        <button
+          type="button"
+          id="theme-toggle-btn"
+          class="theme-toggle-btn"
+          aria-label="Switch to dark mode"
+          aria-pressed="false"
+        >
+          🌙 Dark
+        </button>
+      </div>
     </div>
   </header>
 
@@ -46,17 +66,21 @@
           accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
           aria-describedby="upload-help"
         />
+        <label class="append-toggle-label">
+          <input type="checkbox" id="append-upload-toggle" checked />
+          Append imported rows to current stock list (uncheck to replace)
+        </label>
         <small id="upload-help" class="help-text">
-          Snap a photo of handwritten shelf notes, upload a PDF invoice/sheet, or select a CSV spreadsheet to populate the form automatically.
+          Snap a photo of handwritten shelf notes, upload a PDF invoice/sheet, or select a CSV spreadsheet to add items to your list automatically.
         </small>
       </div>
 
       <form id="inventory-form" novalidate>
+        <div class="form-group">
+          <label for="shop-name">Store Name</label>
+          <input id="shop-name" name="shopName" type="text" maxlength="60" value="Sunrise Artisan Bakery" required />
+        </div>
         <div class="form-row">
-          <div class="form-group">
-            <label for="shop-name">Store Name</label>
-            <input id="shop-name" name="shopName" type="text" maxlength="60" value="Sunrise Artisan Bakery" required />
-          </div>
           <div class="form-group">
             <label for="shop-type">Store Category</label>
             <select id="shop-type" name="shopType">
@@ -65,6 +89,17 @@
               <option value="Pharmacy">Pharmacy</option>
               <option value="Boutique">Boutique</option>
             </select>
+          </div>
+          <div class="form-group">
+            <label for="shop-audience">Neighborhood Audience</label>
+            <input
+              id="shop-audience"
+              name="audience"
+              type="text"
+              maxlength="80"
+              placeholder="Morning commuters, local families, students..."
+              value="Morning commuters & neighborhood families"
+            />
           </div>
         </div>
 
@@ -78,7 +113,17 @@
             <span class="col-pill">5. Unit Price</span>
           </div>
           <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint parser-preview"></textarea>
-          <div id="parser-preview" class="parser-preview" role="status" aria-live="polite"></div>
+          <div class="parser-status-row">
+            <div id="parser-preview" class="parser-preview" role="status" aria-live="polite"></div>
+            <div class="parser-actions">
+              <button type="button" id="fill-expiry-btn" class="btn btn-quickfill btn-sm" hidden>
+                Fill Category Expiry Default
+              </button>
+              <button type="button" id="autofill-run-btn" class="btn btn-primary btn-sm" hidden>
+                ⚡ Auto-Fill Defaults &amp; Run Triage
+              </button>
+            </div>
+          </div>
           <small id="format-hint" class="help-text">Paste directly from Excel/Google Sheets or use <code>NA</code> for non-perishable items.</small>
         </div>
 
@@ -100,6 +145,8 @@
                 <th scope="col">Daily Sales</th>
                 <th scope="col">Expiry (d)</th>
                 <th scope="col">Price ($)</th>
+                <th scope="col">Status</th>
+                <th scope="col"><span class="sr-only">Delete</span></th>
               </tr>
             </thead>
             <tbody id="structured-tbody"></tbody>
@@ -191,20 +238,9 @@
           <h4 id="poster-headline">FLASH SALE: UP TO 50% OFF TODAY!</h4>
           <p class="poster-sub" id="poster-subheadline">Almond Croissants (40% OFF) • Sourdough Country Loaves (40% OFF)</p>
           <div class="poster-footer-grid">
-            <div class="poster-qr-box" aria-hidden="true">
-              <svg viewBox="0 0 36 36" width="52" height="52" fill="#0f172a">
-                <rect x="2" y="2" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
-                <rect x="5" y="5" width="4" height="4"/>
-                <rect x="24" y="2" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
-                <rect x="27" y="5" width="4" height="4"/>
-                <rect x="2" y="24" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
-                <rect x="5" y="27" width="4" height="4"/>
-                <rect x="15" y="4" width="3" height="3"/><rect x="19" y="8" width="3" height="3"/>
-                <rect x="15" y="15" width="6" height="6"/><rect x="24" y="16" width="4" height="3"/>
-                <rect x="4" y="16" width="6" height="3"/><rect x="16" y="25" width="4" height="4"/>
-                <rect x="24" y="24" width="4" height="4"/><rect x="30" y="28" width="4" height="6"/>
-              </svg>
-              <span>SCAN OR TEXT<br/><strong>RESERVE</strong></span>
+            <div class="poster-qr-box">
+              <div id="poster-qr-container" class="poster-qr-code" aria-label="WhatsApp reservation QR code"></div>
+              <span class="poster-qr-caption">SCAN OR TEXT <strong>RESERVE</strong></span>
             </div>
             <p class="poster-cta" id="poster-cta">Ask at the counter today • Limited quantities available!</p>
           </div>
@@ -219,6 +255,7 @@
     </div>
   </footer>
 
+  <script src="/qrCode.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

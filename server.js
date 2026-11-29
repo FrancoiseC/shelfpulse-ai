@@ -22,10 +22,10 @@ app.get('/api/health', (_req, res) => {
 
 app.post('/api/analyze', express.json({ limit: '50kb' }), async (req, res) => {
   try {
-    const { shopName, shopType, rawInventory, tone } = req.body || {};
+    const { shopName, shopType, rawInventory, tone, audience } = req.body || {};
     const items = parseRawInventory(rawInventory);
     const analysis = analyzeInventory(items);
-    const campaign = await generateNeighborhoodCampaign({ shopName, shopType, analysis, tone });
+    const campaign = await generateNeighborhoodCampaign({ shopName, shopType, analysis, tone, audience });
 
     return res.json({
       items,
