@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShelfPulse AI — Smart Inventory & Local Flash Promo Engine</title>
+  <title>ShelfPulse AI — Smart Inventory &amp; Local Flash Promo Engine</title>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/themeInit.js"></script>
 </head>
@@ -31,240 +31,284 @@
     </div>
   </header>
 
-  <main id="main-content" class="container layout-grid" role="main">
-    <section class="card sticky-input-card" aria-labelledby="input-heading">
-      <h2 id="input-heading">1. Daily Stock Log Input</h2>
-      <p class="help-text">
-        Load a neighborhood shop preset or paste rows from your notebook/spreadsheet:
-        <code>Item Name, Stock Qty, Daily Sales, Days to Expiry, Unit Price</code>
-      </p>
-
-      <div class="preset-bar" role="group" aria-label="Sample store presets">
-        <button type="button" class="btn btn-secondary" data-preset="bakery" aria-label="Load Neighborhood Bakery preset">Neighborhood Bakery</button>
-        <button type="button" class="btn btn-secondary" data-preset="grocery" aria-label="Load Corner Grocery preset">Corner Grocery</button>
-        <button type="button" class="btn btn-secondary" data-preset="pharmacy" aria-label="Load Local Pharmacy preset">Local Pharmacy</button>
-      </div>
-
-      <div class="upload-box" role="region" aria-label="Upload inventory photo, PDF, or spreadsheet">
-        <div class="upload-header-row">
-          <label for="stock-file-input" class="upload-label">
-            📄 Auto-Fill from Photo of Paper Notes, PDF, or CSV/Excel Export
-          </label>
-          <span id="upload-confidence-badge" class="confidence-pill" role="status" aria-live="polite" hidden></span>
-        </div>
-        <div class="upload-input-row">
-          <input
-            id="stock-file-input"
-            type="file"
-            accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
-            aria-describedby="upload-help"
-          />
-          <button
-            type="button"
-            id="try-sample-photo-btn"
-            class="btn btn-secondary btn-sm"
-            aria-label="Test image-to-inventory extraction with built-in sample bakery stock photo"
-          >
-            📷 Try Sample Stock Photo
-          </button>
-        </div>
-        <div id="upload-loading" class="upload-loading" role="status" aria-live="polite" hidden>
-          <span class="spinner" aria-hidden="true"></span>
-          <span id="upload-loading-text">Extracting inventory rows...</span>
-        </div>
-        <div class="sample-meta-row">
-          <a
-            href="/sample-stock-note.jpg"
-            download="sample-stock-note.jpg"
-            class="sample-download-link"
-            aria-label="Download CC0 public domain sample bakery stock sheet photo"
-          >
-            ⬇ Download Sample Note
-          </a>
-          <span class="cc0-badge" aria-label="License: CC0 Public Domain">CC0 / Public Domain</span>
-        </div>
-        <label for="append-upload-toggle" class="append-toggle-label">
-          <input type="checkbox" id="append-upload-toggle" checked />
-          Append imported rows to current stock list (uncheck to replace)
-        </label>
-        <small id="upload-help" class="help-text">
-          Snap a photo of handwritten shelf notes, upload a PDF invoice/sheet, or select a CSV spreadsheet to add items to your list automatically.
-        </small>
-      </div>
-
-      <form id="inventory-form" novalidate>
+  <main id="main-content" class="container workspace-main" role="main">
+    <section class="card top-control-bar" aria-label="Store setup, presets, and reset controls">
+      <div class="top-setup-grid">
         <div class="form-group">
           <label for="shop-name">Store Name</label>
-          <input id="shop-name" name="shopName" type="text" maxlength="60" value="Sunrise Artisan Bakery" required />
+          <input
+            id="shop-name"
+            name="shopName"
+            type="text"
+            maxlength="60"
+            placeholder="My Neighborhood Shop"
+            value="Sunrise Artisan Bakery"
+            required
+          />
         </div>
-        <div class="form-row">
-          <div class="form-group">
-            <label for="shop-type">Store Category</label>
-            <select id="shop-type" name="shopType">
-              <option value="Bakery">Bakery</option>
-              <option value="Grocery Store">Grocery Store</option>
-              <option value="Pharmacy">Pharmacy</option>
-              <option value="Boutique">Boutique</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label for="shop-audience">Neighborhood Audience</label>
-            <input
-              id="shop-audience"
-              name="audience"
-              type="text"
-              maxlength="80"
-              placeholder="Morning commuters, local families, students..."
-              value="Morning commuters &amp; neighborhood families"
-            />
-          </div>
-        </div>
-
         <div class="form-group">
-          <label for="raw-inventory">Stock Entries (One item per line — comma, semicolon, or tab separated)</label>
-          <div class="column-guide" aria-hidden="true">
-            <span class="col-pill">1. Item Name</span>
-            <span class="col-pill">2. Stock Qty</span>
-            <span class="col-pill">3. Daily Sales</span>
-            <span class="col-pill">4. Days to Expiry (or NA)</span>
-            <span class="col-pill">5. Unit Price</span>
-          </div>
-          <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint parser-preview"></textarea>
-          <div class="parser-status-row">
-            <div id="parser-preview" class="parser-preview" role="status" aria-live="polite"></div>
-            <div class="parser-actions">
-              <button type="button" id="fill-expiry-btn" class="btn btn-quickfill btn-sm" aria-label="Fill blank expiry cells with store category default" hidden>
-                Fill Category Expiry Default
-              </button>
-              <button type="button" id="autofill-run-btn" class="btn btn-primary btn-sm" aria-label="Auto-fill category defaults for missing fields and run triage" hidden>
-                ⚡ Auto-Fill Defaults &amp; Run Triage
-              </button>
-            </div>
-          </div>
-          <small id="format-hint" class="help-text">Paste directly from Excel/Google Sheets or use <code>NA</code> for non-perishable items.</small>
+          <label for="shop-type">Store Category</label>
+          <select id="shop-type" name="shopType">
+            <option value="Bakery">Bakery</option>
+            <option value="Grocery Store">Grocery Store</option>
+            <option value="Pharmacy">Pharmacy</option>
+            <option value="Boutique">Boutique</option>
+          </select>
         </div>
-
-        <div class="editor-toolbar">
-          <button type="button" id="toggle-grid-btn" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="structured-editor">
-            ✎ Fill / Edit Individual Fields
-          </button>
-          <button type="button" id="add-row-btn" class="btn btn-secondary btn-sm" aria-label="Add new editable inventory item row" hidden>
-            + Add Item Row
-          </button>
-        </div>
-
-        <div id="structured-editor" class="structured-editor" hidden>
-          <table aria-label="Editable inventory fields">
-            <thead>
-              <tr>
-                <th scope="col">Item Name</th>
-                <th scope="col">Stock</th>
-                <th scope="col">Daily Sales</th>
-                <th scope="col">Expiry (d)</th>
-                <th scope="col">Price ($)</th>
-                <th scope="col">Status</th>
-                <th scope="col"><span class="sr-only">Delete</span></th>
-              </tr>
-            </thead>
-            <tbody id="structured-tbody"></tbody>
-          </table>
-        </div>
-
-        <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
-
-        <button type="submit" id="analyze-btn" class="btn btn-primary" aria-label="Analyze stock and generate local neighborhood campaign">
-          Analyze Stock &amp; Generate Local Campaign
-        </button>
-      </form>
-    </section>
-
-    <section class="results-column" aria-labelledby="results-heading">
-      <h2 id="results-heading" class="sr-only">Inventory Triage &amp; Marketing Output</h2>
-
-      <div class="kpi-grid" role="region" aria-label="Inventory health summary" aria-live="polite">
-        <div class="kpi-card kpi-danger">
-          <span class="kpi-label">Expiring Soon</span>
-          <strong id="kpi-expiring" class="kpi-value">0</strong>
-        </div>
-        <div class="kpi-card kpi-warning">
-          <span class="kpi-label">Dead Stock</span>
-          <strong id="kpi-dead" class="kpi-value">0</strong>
-        </div>
-        <div class="kpi-card kpi-alert">
-          <span class="kpi-label">Stockout Risks</span>
-          <strong id="kpi-stockout" class="kpi-value">0</strong>
-        </div>
-        <div class="kpi-card kpi-neutral">
-          <span class="kpi-label">Capital at Risk</span>
-          <strong id="kpi-capital" class="kpi-value">$0.00</strong>
+        <div class="form-group">
+          <label for="shop-audience">Neighborhood Audience</label>
+          <input
+            id="shop-audience"
+            name="audience"
+            type="text"
+            maxlength="80"
+            placeholder="Morning commuters, local families, students..."
+            value="Morning commuters &amp; neighborhood families"
+          />
         </div>
       </div>
 
-      <article class="card" aria-labelledby="triage-heading" aria-live="polite">
-        <h3 id="triage-heading">2. Actionable Stock Alerts</h3>
-        <div id="bundle-callout" class="bundle-callout" hidden></div>
-        <div id="reorder-callout" class="reorder-callout" hidden></div>
-        <div class="table-wrapper">
-          <table aria-label="Prioritized inventory alerts">
-            <thead>
-              <tr>
-                <th scope="col">Item</th>
-                <th scope="col">Stock / Cover</th>
-                <th scope="col">Status</th>
-                <th scope="col">Suggested Action</th>
-              </tr>
-            </thead>
-            <tbody id="alerts-tbody">
-              <tr>
-                <td colspan="4">Loading inventory triage alerts...</td>
-              </tr>
-            </tbody>
-          </table>
+      <div class="top-actions-row">
+        <div class="preset-bar" role="group" aria-label="Sample store presets">
+          <span class="preset-label">Quick Presets:</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-preset="bakery" aria-label="Load Neighborhood Bakery preset">Neighborhood Bakery</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-preset="grocery" aria-label="Load Corner Grocery preset">Corner Grocery</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-preset="pharmacy" aria-label="Load Local Pharmacy preset">Local Pharmacy</button>
         </div>
-      </article>
-
-      <article class="card" aria-labelledby="whatsapp-heading">
-        <div class="card-header-flex">
-          <h3 id="whatsapp-heading">3. WhatsApp Neighborhood Broadcast</h3>
-          <div class="tone-control">
-            <label for="tone-select" class="sr-only">Campaign Tone</label>
-            <select id="tone-select" aria-label="WhatsApp campaign tone">
-              <option value="warm" selected>Tone: Warm &amp; Neighborly</option>
-              <option value="urgent">Tone: Urgent Flash Sale</option>
-              <option value="vip">Tone: VIP Regulars</option>
-            </select>
-          </div>
-        </div>
-        <label for="whatsapp-output" class="sr-only">Generated WhatsApp broadcast message</label>
-        <textarea id="whatsapp-output" rows="9" readonly aria-label="Generated WhatsApp broadcast message"></textarea>
-        <div class="action-row">
-          <button type="button" id="copy-whatsapp-btn" class="btn btn-secondary" aria-label="Copy WhatsApp broadcast message to clipboard">Copy Message</button>
-          <a id="share-whatsapp-link" class="btn btn-primary" href="https://wa.me/" target="_blank" rel="noopener noreferrer" aria-label="Open WhatsApp with pre-filled neighborhood broadcast">
-            Open in WhatsApp
-          </a>
-        </div>
-      </article>
-
-      <article class="card" aria-labelledby="poster-heading">
-        <div class="card-header-flex">
-          <h3 id="poster-heading">4. In-Store Counter Flash Display</h3>
-          <button type="button" id="print-poster-btn" class="btn btn-secondary" aria-label="Print in-store counter flash display sign">Print Counter Sign</button>
-        </div>
-        <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign" aria-live="polite">
-          <div class="poster-top-ribbon">IN-STORE COUNTER DISPLAY • TODAY ONLY</div>
-          <p class="poster-kicker" id="poster-shop-label">SUNRISE ARTISAN BAKERY</p>
-          <h4 id="poster-headline">LOADING TODAY'S FRESH SAVINGS...</h4>
-          <p class="poster-sub" id="poster-subheadline">Synchronizing clearance items and bundle specials...</p>
-          <div class="poster-footer-grid">
-            <div class="poster-qr-box">
-              <div id="poster-qr-container" class="poster-qr-code" aria-label="WhatsApp reservation QR code"></div>
-              <span class="poster-qr-caption">SCAN OR TEXT <strong>RESERVE</strong></span>
-            </div>
-            <p class="poster-cta" id="poster-cta">Ask at the counter today • Limited quantities available!</p>
-          </div>
-        </div>
-      </article>
+        <button
+          type="button"
+          id="reset-store-btn"
+          class="btn btn-reset btn-sm"
+          aria-label="Reset store and start a new blank business"
+        >
+          + New Store / Reset
+        </button>
+      </div>
     </section>
+
+    <div class="layout-grid">
+      <section class="card sticky-input-card" aria-labelledby="input-heading">
+        <h2 id="input-heading">1. Daily Stock Log Input</h2>
+        <p class="help-text">
+          Upload a handwritten photo, PDF, or spreadsheet, or paste rows below:
+          <code>Item Name, Stock Qty, Daily Sales, Days to Expiry, Unit Price</code>
+        </p>
+
+        <div class="upload-box" role="region" aria-label="Upload inventory photo, PDF, or spreadsheet">
+          <div class="upload-header-row">
+            <label for="stock-file-input" class="upload-label">
+              📄 Auto-Fill from Photo of Paper Notes, PDF, or CSV/Excel Export
+            </label>
+            <span id="upload-confidence-badge" class="confidence-pill" role="status" aria-live="polite" hidden></span>
+          </div>
+          <div class="upload-input-row">
+            <input
+              id="stock-file-input"
+              type="file"
+              accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
+              aria-describedby="upload-help"
+            />
+            <button
+              type="button"
+              id="try-sample-photo-btn"
+              class="btn btn-secondary btn-sm"
+              aria-label="Test image-to-inventory extraction with built-in sample bakery stock photo"
+            >
+              📷 Try Sample Photo
+            </button>
+          </div>
+          <div id="upload-loading" class="upload-loading" role="status" aria-live="polite" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="upload-loading-text">Extracting inventory rows...</span>
+          </div>
+          <div class="sample-meta-row">
+            <a
+              href="/sample-stock-note.jpg"
+              download="sample-stock-note.jpg"
+              class="sample-download-link"
+              aria-label="Download CC0 public domain sample bakery stock sheet photo"
+            >
+              ⬇ Download Sample
+            </a>
+            <span class="cc0-badge" aria-label="License: CC0 Public Domain">CC0 / Public Domain</span>
+          </div>
+          <label for="append-upload-toggle" class="append-toggle-label">
+            <input type="checkbox" id="append-upload-toggle" checked />
+            Append imported rows to current stock list (uncheck to replace)
+          </label>
+          <small id="upload-help" class="help-text">
+            Reads sideways or rotated handwritten notes, PDF stock sheets, and CSV spreadsheets automatically.
+          </small>
+        </div>
+
+        <form id="inventory-form" novalidate>
+          <div class="form-group">
+            <label for="raw-inventory">Stock Entries (One item per line — comma, semicolon, or tab separated)</label>
+            <div class="column-guide" aria-hidden="true">
+              <span class="col-pill">1. Item Name</span>
+              <span class="col-pill">2. Stock Qty</span>
+              <span class="col-pill">3. Daily Sales</span>
+              <span class="col-pill">4. Days to Expiry (or NA)</span>
+              <span class="col-pill">5. Unit Price</span>
+            </div>
+            <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint parser-preview"></textarea>
+            <div class="parser-status-row">
+              <div id="parser-preview" class="parser-preview" role="status" aria-live="polite"></div>
+              <div class="parser-actions">
+                <button type="button" id="fill-expiry-btn" class="btn btn-quickfill btn-sm" aria-label="Fill blank expiry cells with store category default" hidden>
+                  Fill Category Expiry Default
+                </button>
+                <button type="button" id="autofill-run-btn" class="btn btn-primary btn-sm" aria-label="Auto-fill category defaults for missing fields and run triage" hidden>
+                  ⚡ Auto-Fill Defaults &amp; Run Triage
+                </button>
+              </div>
+            </div>
+            <small id="format-hint" class="help-text">Paste directly from Excel/Google Sheets or use <code>NA</code> for non-perishable items.</small>
+          </div>
+
+          <div class="editor-toolbar">
+            <button type="button" id="toggle-grid-btn" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="structured-editor">
+              ✎ Fill / Edit Individual Fields
+            </button>
+            <button type="button" id="add-row-btn" class="btn btn-secondary btn-sm" aria-label="Add new editable inventory item row" hidden>
+              + Add Item Row
+            </button>
+          </div>
+
+          <div id="structured-editor" class="structured-editor" hidden>
+            <table aria-label="Editable inventory fields">
+              <thead>
+                <tr>
+                  <th scope="col">Item Name</th>
+                  <th scope="col">Stock</th>
+                  <th scope="col">Daily Sales</th>
+                  <th scope="col">Expiry (d)</th>
+                  <th scope="col">Price ($)</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"><span class="sr-only">Delete</span></th>
+                </tr>
+              </thead>
+              <tbody id="structured-tbody"></tbody>
+            </table>
+          </div>
+
+          <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
+
+          <button type="submit" id="analyze-btn" class="btn btn-primary" aria-label="Analyze stock and generate local neighborhood campaign">
+            Analyze Stock &amp; Generate Local Campaign
+          </button>
+        </form>
+      </section>
+
+      <section id="daily-report-section" class="results-column" aria-labelledby="results-heading">
+        <div class="results-header-bar">
+          <h2 id="results-heading">Inventory Triage &amp; Marketing Output</h2>
+          <button
+            type="button"
+            id="print-report-btn"
+            class="btn btn-secondary btn-sm"
+            aria-label="Print or save daily inventory triage report as PDF"
+          >
+            🖨 Print / Save Daily Report
+          </button>
+        </div>
+
+        <div id="report-print-header" class="report-print-header" aria-hidden="true">
+          <p class="report-brand">ShelfPulse AI — Daily Store Inventory &amp; Campaign Report</p>
+          <h2 id="report-store-name">Sunrise Artisan Bakery</h2>
+          <p class="report-meta">
+            <span id="report-store-category">Bakery</span>
+            &nbsp;•&nbsp;
+            <span id="report-generated-date"></span>
+          </p>
+        </div>
+
+        <div class="kpi-grid" role="region" aria-label="Inventory health summary" aria-live="polite">
+          <div class="kpi-card kpi-danger">
+            <span class="kpi-label">Expiring Soon</span>
+            <strong id="kpi-expiring" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-warning">
+            <span class="kpi-label">Dead Stock</span>
+            <strong id="kpi-dead" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-alert">
+            <span class="kpi-label">Stockout Risks</span>
+            <strong id="kpi-stockout" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-card kpi-neutral">
+            <span class="kpi-label">Capital at Risk</span>
+            <strong id="kpi-capital" class="kpi-value">$0.00</strong>
+          </div>
+        </div>
+
+        <article class="card" aria-labelledby="triage-heading" aria-live="polite">
+          <h3 id="triage-heading">2. Actionable Stock Alerts</h3>
+          <div id="bundle-callout" class="bundle-callout" hidden></div>
+          <div id="reorder-callout" class="reorder-callout" hidden></div>
+          <div class="table-wrapper">
+            <table aria-label="Prioritized inventory alerts">
+              <thead>
+                <tr>
+                  <th scope="col">Item</th>
+                  <th scope="col">Stock / Cover</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Suggested Action</th>
+                </tr>
+              </thead>
+              <tbody id="alerts-tbody">
+                <tr>
+                  <td colspan="4">Loading inventory triage alerts...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article id="whatsapp-card" class="card" aria-labelledby="whatsapp-heading">
+          <div class="card-header-flex">
+            <h3 id="whatsapp-heading">3. WhatsApp Neighborhood Broadcast</h3>
+            <div class="tone-control">
+              <label for="tone-select" class="sr-only">Campaign Tone</label>
+              <select id="tone-select" aria-label="WhatsApp campaign tone">
+                <option value="warm" selected>Tone: Warm &amp; Neighborly</option>
+                <option value="urgent">Tone: Urgent Flash Sale</option>
+                <option value="vip">Tone: VIP Regulars</option>
+              </select>
+            </div>
+          </div>
+          <label for="whatsapp-output" class="sr-only">Generated WhatsApp broadcast message</label>
+          <textarea id="whatsapp-output" rows="9" readonly aria-label="Generated WhatsApp broadcast message"></textarea>
+          <pre id="report-whatsapp-print" class="report-whatsapp-print"></pre>
+          <div class="action-row">
+            <button type="button" id="copy-whatsapp-btn" class="btn btn-secondary" aria-label="Copy WhatsApp broadcast message to clipboard">Copy Message</button>
+            <a id="share-whatsapp-link" class="btn btn-primary" href="https://wa.me/" target="_blank" rel="noopener noreferrer" aria-label="Open WhatsApp with pre-filled neighborhood broadcast">
+              Open in WhatsApp
+            </a>
+          </div>
+        </article>
+
+        <article id="poster-card" class="card" aria-labelledby="poster-heading">
+          <div class="card-header-flex">
+            <h3 id="poster-heading">4. In-Store Counter Flash Display</h3>
+            <button type="button" id="print-poster-btn" class="btn btn-secondary" aria-label="Print in-store counter flash display sign">Print Counter Sign</button>
+          </div>
+          <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign" aria-live="polite">
+            <div class="poster-top-ribbon">IN-STORE COUNTER DISPLAY • TODAY ONLY</div>
+            <p class="poster-kicker" id="poster-shop-label">SUNRISE ARTISAN BAKERY</p>
+            <h4 id="poster-headline">LOADING TODAY'S FRESH SAVINGS...</h4>
+            <p class="poster-sub" id="poster-subheadline">Synchronizing clearance items and bundle specials...</p>
+            <div class="poster-footer-grid">
+              <div class="poster-qr-box">
+                <div id="poster-qr-container" class="poster-qr-code" aria-label="WhatsApp reservation QR code"></div>
+                <span class="poster-qr-caption">SCAN OR TEXT <strong>RESERVE</strong></span>
+              </div>
+              <p class="poster-cta" id="poster-cta">Ask at the counter today • Limited quantities available!</p>
+            </div>
+          </div>
+        </article>
+      </section>
+    </div>
   </main>
 
   <footer class="site-footer" role="contentinfo">

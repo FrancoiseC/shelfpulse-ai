@@ -43,17 +43,20 @@ app.post('/api/analyze', express.json({ limit: '50kb' }), async (req, res) => {
   }
 });
 
-app.post('/api/extract-document', express.json({ limit: '6mb' }), async (req, res) => {
+async function handleDocumentParse(req, res) {
   try {
-    const { base64Data, mimeType, fileName } = req.body || {};
-    const result = await extractInventoryFromFile({ base64Data, mimeType, fileName });
+    const { base64Data, mimeType, fileName, shopType } = req.body || {};
+    const result = await extractInventoryFromFile({ base64Data, mimeType, fileName, shopType });
     return res.json(result);
   } catch (err) {
     return res.status(400).json({
       error: err.message || 'Unable to extract inventory from uploaded file.',
     });
   }
-});
+}
+
+app.post('/api/parse', express.json({ limit: '6mb' }), handleDocumentParse);
+app.post('/api/extract-document', express.json({ limit: '6mb' }), handleDocumentParse);
 
 if (require.main === module) {
   app.listen(PORT, () => {

@@ -56,6 +56,8 @@ const analyzeBtn = document.getElementById('analyze-btn');
 const confidenceBadge = document.getElementById('upload-confidence-badge');
 const toneSelect = document.getElementById('tone-select');
 const themeToggleBtn = document.getElementById('theme-toggle-btn');
+const resetStoreBtn = document.getElementById('reset-store-btn');
+const printReportBtn = document.getElementById('print-report-btn');
 const toggleGridBtn = document.getElementById('toggle-grid-btn');
 const addRowBtn = document.getElementById('add-row-btn');
 const fillExpiryBtn = document.getElementById('fill-expiry-btn');
@@ -64,6 +66,28 @@ const appendUploadToggle = document.getElementById('append-upload-toggle');
 const structuredEditor = document.getElementById('structured-editor');
 const structuredTbody = document.getElementById('structured-tbody');
 const posterQrContainer = document.getElementById('poster-qr-container');
+const fileInput = document.getElementById('stock-file-input');
+const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
+const uploadLoadingEl = document.getElementById('upload-loading');
+const uploadLoadingText = document.getElementById('upload-loading-text');
+
+// Tracks auto-estimated field keys per imported row ("name|stock" -> Set<fieldKey>)
+const estimatedFieldsByRowKey = new Map();
+
+function makeRowKey(name, stock) {
+  return `${String(name || '').trim().toLowerCase()}|${String(stock ?? '').trim()}`;
+}
+
+function setStatusMessage(message, isError = false) {
+  statusBanner.textContent = message;
+  statusBanner.classList.toggle('status-error', Boolean(isError));
+}
+
+function setUploadLoading(isLoading, label = 'Extracting inventory rows...') {
+  if (!uploadLoadingEl) return;
+  uploadLoadingEl.hidden = !isLoading;
+  if (uploadLoadingText) uploadLoadingText.textContent = label;
+}
 
 function applyTheme(theme) {
   const normalized = theme === 'dark' ? 'dark' : 'light';
@@ -147,12 +171,20 @@ function updateRowVisualState(tr) {
   const inputs = Array.from(tr.querySelectorAll('input'));
   const vals = inputs.map((inp) => inp.value.trim());
   const missingFields = evaluateRowValues(vals);
+  const estSet = estimatedFieldsByRowKey.get(makeRowKey(vals[0], vals[1])) || new Set();
 
   const fieldKeys = ['name', 'stock', 'dailyVelocity', 'daysToExpiry', 'price'];
+  let estCount = 0;
   inputs.forEach((inp, idx) => {
-    const isMissing = missingFields.includes(fieldKeys[idx]);
+    const fieldKey = fieldKeys[idx];
+    const isMissing = missingFields.includes(fieldKey);
+    const isEstimated = !isMissing && estSet.has(fieldKey);
+    if (isEstimated) estCount++;
+
     inp.classList.toggle('cell-missing', isMissing);
+    inp.classList.toggle('cell-estimated', isEstimated);
     inp.placeholder = isMissing ? 'Needs Input' : '';
+    inp.title = isEstimated ? 'Auto-estimated category default — edit if needed' : '';
   });
 
   const statusCell = tr.querySelector('.row-status-pill');
@@ -160,6 +192,9 @@ function updateRowVisualState(tr) {
     if (missingFields.length > 0) {
       statusCell.className = 'row-status-pill row-incomplete';
       statusCell.textContent = `⚠️ Complete ${missingFields.length} ${missingFields.length === 1 ? 'field' : 'fields'}`;
+    } else if (estCount > 0) {
+      statusCell.className = 'row-status-pill row-estimated';
+      statusCell.textContent = `✦ ${estCount} Est.`;
     } else {
       statusCell.className = 'row-status-pill row-ready';
       statusCell.textContent = '✓ Ready';
@@ -184,6 +219,7 @@ function appendGridRow(vals = ['', '', '', '', '']) {
   if (!structuredTbody) return;
   const tr = document.createElement('tr');
   const labels = ['Item Name', 'Stock Qty', 'Daily Sales', 'Days to Expiry', 'Unit Price'];
+  const fieldKeys = ['name', 'stock', 'dailyVelocity', 'daysToExpiry', 'price'];
 
   vals.forEach((val, idx) => {
     const td = document.createElement('td');
@@ -193,7 +229,16 @@ function appendGridRow(vals = ['', '', '', '', '']) {
     inp.setAttribute('aria-label', labels[idx]);
     inp.style.width = idx === 0 ? '130px' : '64px';
     inp.style.padding = '0.3rem 0.4rem';
-    inp.addEventListener('input', syncTextareaFromGrid);
+    inp.addEventListener('input', () => {
+      const inputs = tr.querySelectorAll('input');
+      const key = makeRowKey(inputs[0].value, inputs[1].value);
+      const estSet = estimatedFieldsByRowKey.get(key);
+      if (estSet) {
+        estSet.delete(fieldKeys[idx]);
+        if (estSet.size === 0) estimatedFieldsByRowKey.delete(key);
+      }
+      syncTextareaFromGrid();
+    });
     td.appendChild(inp);
     tr.appendChild(td);
   });
@@ -299,16 +344,72 @@ function updateParserPreview() {
   return { rows, missingFieldCount: 0, incompleteRowCount: 0 };
 }
 
+function resetStoreToBlank() {
+  estimatedFieldsByRowKey.clear();
+  shopNameInput.value = '';
+  if (shopAudienceInput) shopAudienceInput.value = '';
+  rawInput.value = '';
+  setConfidenceBadge('', '');
+  setStatusMessage('Started a fresh store — enter your store name, paste rows, or upload a photo/PDF/CSV.', false);
+
+  document.getElementById('kpi-expiring').textContent = '0';
+  document.getElementById('kpi-dead').textContent = '0';
+  document.getElementById('kpi-stockout').textContent = '0';
+  document.getElementById('kpi-capital').textContent = '$0.00';
+
+  const bundleEl = document.getElementById('bundle-callout');
+  if (bundleEl) {
+    bundleEl.hidden = true;
+    bundleEl.textContent = '';
+  }
+  const reorderEl = document.getElementById('reorder-callout');
+  if (reorderEl) {
+    reorderEl.hidden = true;
+    reorderEl.textContent = '';
+  }
+
+  const tbody = document.getElementById('alerts-tbody');
+  if (tbody) {
+    tbody.replaceChildren();
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.textContent = 'No inventory loaded yet — paste stock entries, upload a photo/PDF/CSV, or add rows in the Field Editor.';
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  const whatsappEl = document.getElementById('whatsapp-output');
+  if (whatsappEl) whatsappEl.value = '';
+  const reportWaEl = document.getElementById('report-whatsapp-print');
+  if (reportWaEl) reportWaEl.textContent = '';
+  document.getElementById('share-whatsapp-link').href = 'https://wa.me/';
+
+  document.getElementById('poster-shop-label').textContent = 'MY NEIGHBORHOOD SHOP';
+  document.getElementById('poster-headline').textContent = 'ADD STOCK ENTRIES TO GENERATE DEALS';
+  document.getElementById('poster-subheadline').textContent = 'Upload a photo, PDF, or CSV or enter items to generate your flash sign.';
+  document.getElementById('poster-cta').textContent = 'Ask at the counter today • Limited quantities available!';
+  if (posterQrContainer) {
+    posterQrContainer.replaceChildren();
+    delete posterQrContainer.dataset.qrUrl;
+  }
+
+  if (structuredTbody) structuredTbody.replaceChildren();
+  updateParserPreview();
+  shopNameInput.focus();
+}
+
 function loadPreset(key) {
   const preset = PRESETS[key];
   if (!preset) return;
+  estimatedFieldsByRowKey.clear();
   shopNameInput.value = preset.shopName;
   shopTypeInput.value = preset.shopType;
   if (shopAudienceInput) {
     shopAudienceInput.value = preset.audience || '';
   }
   rawInput.value = preset.raw;
-  statusBanner.textContent = '';
+  setStatusMessage('', false);
   setConfidenceBadge('', '');
   updateParserPreview();
   if (structuredEditor && !structuredEditor.hidden) {
@@ -322,6 +423,10 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
     handleAnalyze();
   });
 });
+
+if (resetStoreBtn) {
+  resetStoreBtn.addEventListener('click', resetStoreToBlank);
+}
 
 function renderAlertsTable(analysis) {
   const tbody = document.getElementById('alerts-tbody');
@@ -378,7 +483,7 @@ function renderAlertsTable(analysis) {
 }
 
 function buildReserveQrUrl(shopName, analysis) {
-  const safeShop = Parser.sanitizeText(shopName || 'Neighborhood Store', 60) || 'Neighborhood Store';
+  const safeShop = Parser.sanitizeText(shopName || 'My Neighborhood Shop', 60) || 'My Neighborhood Shop';
   const clearanceItems = [...analysis.expiringSoon, ...analysis.deadStock].slice(0, 3);
   const itemSummary =
     clearanceItems.length > 0
@@ -395,24 +500,49 @@ function renderPosterQrCode(reserveUrl) {
   posterQrContainer.replaceChildren(svgEl);
 }
 
+function syncReportMetadata(whatsappMessage) {
+  const safeShop = Parser.sanitizeText(shopNameInput.value, 60) || 'My Neighborhood Shop';
+  const safeCat = shopTypeInput ? shopTypeInput.value : 'Local Store';
+  const nameEl = document.getElementById('report-store-name');
+  const catEl = document.getElementById('report-store-category');
+  const dateEl = document.getElementById('report-generated-date');
+  const waPrintEl = document.getElementById('report-whatsapp-print');
+
+  if (nameEl) nameEl.textContent = safeShop;
+  if (catEl) catEl.textContent = safeCat;
+  if (dateEl) {
+    dateEl.textContent = new Date().toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+  if (waPrintEl && typeof whatsappMessage === 'string') {
+    waPrintEl.textContent = whatsappMessage;
+  }
+}
+
 async function handleAnalyze(event) {
   if (event) event.preventDefault();
   const check = updateParserPreview();
   if (check.missingFieldCount > 0 || check.rows.length === 0) {
     openFieldEditor();
-    statusBanner.textContent = 'Complete highlighted fields to run triage.';
+    setStatusMessage('Complete highlighted fields to run triage.', true);
     return;
   }
 
-  statusBanner.textContent = 'Analyzing stock and generating local campaign...';
+  setStatusMessage('Analyzing stock and generating local campaign...', false);
   analyzeBtn.disabled = true;
 
   try {
+    const activeShopName = Parser.sanitizeText(shopNameInput.value, 60) || 'My Neighborhood Shop';
     const response = await fetch('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        shopName: shopNameInput.value,
+        shopName: activeShopName,
         shopType: shopTypeInput.value,
         audience: shopAudienceInput ? shopAudienceInput.value : '',
         rawInventory: rawInput.value,
@@ -456,18 +586,16 @@ async function handleAnalyze(event) {
     document.getElementById('share-whatsapp-link').href =
       `https://wa.me/?text=${encodeURIComponent(campaign.whatsappMessage)}`;
 
-    const safeShopTitle = Parser.sanitizeText(shopNameInput.value, 60) || 'NEIGHBORHOOD STORE';
-    document.getElementById('poster-shop-label').textContent = safeShopTitle.toUpperCase();
+    document.getElementById('poster-shop-label').textContent = activeShopName.toUpperCase();
     document.getElementById('poster-headline').textContent = campaign.posterHeadline;
     document.getElementById('poster-subheadline').textContent = campaign.posterSubheadline;
     document.getElementById('poster-cta').textContent = campaign.posterCallToAction;
-    renderPosterQrCode(buildReserveQrUrl(safeShopTitle, analysis));
+    renderPosterQrCode(buildReserveQrUrl(activeShopName, analysis));
+    syncReportMetadata(campaign.whatsappMessage);
 
-    statusBanner.classList.remove('status-error');
-    statusBanner.textContent = 'Campaign ready! Share on WhatsApp or print your counter sign.';
+    setStatusMessage('Campaign ready! Share on WhatsApp, print your daily report, or print your counter sign.', false);
   } catch (err) {
-    statusBanner.classList.add('status-error');
-    statusBanner.textContent = err.message;
+    setStatusMessage(err.message, true);
   } finally {
     updateParserPreview();
   }
@@ -484,33 +612,30 @@ document.getElementById('copy-whatsapp-btn').addEventListener('click', async () 
       whatsappEl.select();
       document.execCommand('copy');
     }
-    statusBanner.textContent = 'WhatsApp broadcast copied to clipboard!';
+    setStatusMessage('WhatsApp broadcast copied to clipboard!', false);
   } catch {
     whatsappEl.select();
     document.execCommand('copy');
-    statusBanner.textContent = 'WhatsApp broadcast copied to clipboard!';
+    setStatusMessage('WhatsApp broadcast copied to clipboard!', false);
   }
 });
 
 document.getElementById('print-poster-btn').addEventListener('click', () => {
+  document.body.dataset.printMode = 'poster';
   window.print();
 });
 
-const fileInput = document.getElementById('stock-file-input');
-const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
-const uploadLoadingEl = document.getElementById('upload-loading');
-const uploadLoadingText = document.getElementById('upload-loading-text');
-
-function setStatusMessage(message, isError = false) {
-  statusBanner.textContent = message;
-  statusBanner.classList.toggle('status-error', Boolean(isError));
+if (printReportBtn) {
+  printReportBtn.addEventListener('click', () => {
+    syncReportMetadata(document.getElementById('whatsapp-output').value);
+    document.body.dataset.printMode = 'report';
+    window.print();
+  });
 }
 
-function setUploadLoading(isLoading, label = 'Extracting inventory rows...') {
-  if (!uploadLoadingEl) return;
-  uploadLoadingEl.hidden = !isLoading;
-  if (uploadLoadingText) uploadLoadingText.textContent = label;
-}
+window.addEventListener('afterprint', () => {
+  delete document.body.dataset.printMode;
+});
 
 async function processUploadedFile(file) {
   if (!file) return;
@@ -524,6 +649,7 @@ async function processUploadedFile(file) {
     // Direct text/CSV/TSV spreadsheet import
     if (file.type === 'text/csv' || file.type === 'text/tab-separated-values' || /\.(csv|tsv|txt)$/i.test(file.name)) {
       const text = await file.text();
+      if (!shouldAppend) estimatedFieldsByRowKey.clear();
       const merged = Parser.mergeInventoryRows(rawInput.value, text, shouldAppend);
       rawInput.value = merged.mergedText;
       const check = updateParserPreview();
@@ -547,7 +673,7 @@ async function processUploadedFile(file) {
       return;
     }
 
-    // Photo or PDF multimodal extraction
+    // Photo or PDF multimodal extraction via /api/parse
     const base64Data = await new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -559,19 +685,29 @@ async function processUploadedFile(file) {
       reader.readAsDataURL(file);
     });
 
-    const response = await fetch('/api/extract-document', {
+    const response = await fetch('/api/parse', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         base64Data,
         mimeType: file.type || 'image/jpeg',
         fileName: file.name,
+        shopType: shopTypeInput ? shopTypeInput.value : 'Bakery',
       }),
     });
 
     const data = await response.json();
     if (!response.ok) {
       throw new Error(data.error || 'Document extraction failed.');
+    }
+
+    if (!shouldAppend) estimatedFieldsByRowKey.clear();
+    if (Array.isArray(data.rows)) {
+      for (const row of data.rows) {
+        if (Array.isArray(row.estimatedFields) && row.estimatedFields.length > 0) {
+          estimatedFieldsByRowKey.set(makeRowKey(row.name, row.stock), new Set(row.estimatedFields));
+        }
+      }
     }
 
     const merged = Parser.mergeInventoryRows(rawInput.value, data.extractedText, shouldAppend);
@@ -581,27 +717,31 @@ async function processUploadedFile(file) {
       ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
       : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
 
+    const hasEstimates = typeof data.estimatedFieldCount === 'number' && data.estimatedFieldCount > 0;
     setConfidenceBadge(
-      check.missingFieldCount === 0
-        ? `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze`
-        : `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
+      check.missingFieldCount > 0
+        ? `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`
+        : hasEstimates
+          ? `✓ ${check.rows.length} rows ready • ${data.estimatedFieldCount} editable defaults`
+          : `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze`,
       check.missingFieldCount === 0 ? 'high' : 'warn'
     );
 
     if (check.missingFieldCount > 0) {
       openFieldEditor();
-      const msg = data.warning
-        ? `${data.warning} (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`
-        : `From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
-      setStatusMessage(msg, Boolean(data.warning));
+      setStatusMessage(`From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`, Boolean(data.warning));
       return;
     }
 
-    if (structuredEditor && !structuredEditor.hidden) {
-      populateGridFromTextarea();
+    // Keep Field Editor synchronized (and expand if smart defaults were applied so user can easily tweak them)
+    if (hasEstimates || (structuredEditor && !structuredEditor.hidden)) {
+      openFieldEditor();
     }
-    setStatusMessage(`From "${file.name}": ${verb}. Running analysis...`, false);
+
     await handleAnalyze();
+    if (data.warning) {
+      setStatusMessage(`${data.warning} (${verb} — triage complete).`, false);
+    }
   } catch (err) {
     setConfidenceBadge('Extraction Failed', 'warn');
     setStatusMessage(err.message || 'Unable to extract inventory from uploaded file.', true);
@@ -621,7 +761,7 @@ if (fileInput) {
 if (trySamplePhotoBtn) {
   trySamplePhotoBtn.addEventListener('click', async () => {
     trySamplePhotoBtn.disabled = true;
-    statusBanner.textContent = 'Loading built-in CC0 sample stock sheet photo...';
+    setStatusMessage('Loading built-in CC0 sample stock sheet photo...', false);
     try {
       const res = await fetch('/sample-stock-note.jpg');
       if (!res.ok) {
@@ -632,7 +772,7 @@ if (trySamplePhotoBtn) {
       await processUploadedFile(sampleFile);
     } catch (err) {
       setConfidenceBadge('Sample Load Failed', 'warn');
-      statusBanner.textContent = err.message;
+      setStatusMessage(err.message, true);
     } finally {
       trySamplePhotoBtn.disabled = false;
     }
@@ -658,7 +798,7 @@ if (fillExpiryBtn) {
       }
       syncTextareaFromGrid();
       const expLabel = defaults.expiry === 'NA' ? 'NA' : `${defaults.expiry}d`;
-      statusBanner.textContent = `Filled blank Expiry cells with ${category} default (${expLabel}). Enter Daily Sales & Price or click Auto-Fill Defaults & Run Triage.`;
+      setStatusMessage(`Filled blank Expiry cells with ${category} default (${expLabel}). Enter Daily Sales & Price or click Auto-Fill Defaults & Run Triage.`, false);
     }
   });
 }

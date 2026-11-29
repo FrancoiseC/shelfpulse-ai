@@ -206,7 +206,7 @@ test('parseStructuredExtractionJson normalizes OCR names and preserves missing f
   assert.deepEqual(rows[2].missingFields, []);
 });
 
-test('extractInventoryFromFile validates MIME type, rejects oversized uploads, and returns partial rows cleanly', async () => {
+test('extractInventoryFromFile validates MIME type, rejects oversized uploads, and applies smart category defaults', async () => {
   await assert.rejects(
     () => extractInventoryFromFile({ base64Data: 'abc', mimeType: 'application/zip', fileName: 'test.zip' }),
     /unsupported file type/i
@@ -224,22 +224,28 @@ test('extractInventoryFromFile validates MIME type, rejects oversized uploads, a
       base64Data: 'ZmFrZQ==',
       mimeType: 'image/jpeg',
       fileName: 'notepad.jpg',
+      shopType: 'Bakery',
     });
-    assert.equal(result.source, 'partial-fallback-extractor');
-    assert.equal(result.confidence, 'needs-input');
+    assert.equal(result.source, 'smart-handwritten-extractor');
+    assert.equal(result.confidence, 'high');
     assert.equal(result.rowCount, 2);
-    assert.equal(result.missingFieldCount, 6);
-    assert.match(result.confidenceLabel, /2 rows imported • 6 fields need input/);
+    assert.equal(result.missingFieldCount, 0);
+    assert.equal(result.estimatedFieldCount, 6);
     assert.equal(result.rows[0].name, 'Almond Croissant');
-    assert.deepEqual(result.rows[0].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
+    assert.equal(result.rows[0].daysToExpiry, 3);
+    assert.equal(result.rows[0].dailyVelocity, 4);
+    assert.equal(result.rows[0].price, 4.5);
+    assert.deepEqual(result.rows[0].estimatedFields, ['dailyVelocity', 'daysToExpiry', 'price']);
 
     const sampleRes = await extractInventoryFromFile({
       base64Data: 'ZmFrZQ==',
       mimeType: 'image/jpeg',
       fileName: 'sample-stock-note.jpg',
+      shopType: 'Bakery',
     });
     assert.equal(sampleRes.rowCount, 3);
     assert.equal(sampleRes.missingFieldCount, 0);
+    assert.equal(sampleRes.estimatedFieldCount, 0);
     assert.match(sampleRes.extractedText, /Almond Croissant, 10, 4, 1, 4\.50/);
     assert.match(sampleRes.extractedText, /Sourdough Loaf, 6, 4, 1, 7\.50/);
   } finally {
@@ -319,27 +325,35 @@ test('POST /api/analyze sets security headers, sanitizes XSS, and returns struct
   }
 });
 
-test('POST /api/extract-document validates MIME type and returns extracted inventory rows', async () => {
+test('POST /api/parse and /api/extract-document validate MIME type and return extracted inventory rows', async () => {
   const server = app.listen(0);
   const { port } = server.address();
 
   try {
-    const badRes = await fetch(`http://127.0.0.1:${port}/api/extract-document`, {
+    const badRes = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ base64Data: 'abc', mimeType: 'text/html', fileName: 'bad.html' }),
     });
     assert.equal(badRes.status, 400);
 
-    const okRes = await fetch(`http://127.0.0.1:${port}/api/extract-document`, {
+    const okRes = await fetch(`http://127.0.0.1:${port}/api/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ base64Data: 'ZmFrZQ==', mimeType: 'image/png', fileName: 'shelf.png' }),
+      body: JSON.stringify({ base64Data: 'ZmFrZQ==', mimeType: 'image/png', fileName: 'shelf.png', shopType: 'Bakery' }),
     });
     assert.equal(okRes.status, 200);
     const body = await okRes.json();
     assert.ok(typeof body.extractedText === 'string' && body.extractedText.length > 0);
     assert.ok(Array.isArray(body.rows) && body.rows.length > 0);
+    assert.equal(body.missingFieldCount, 0);
+
+    const aliasRes = await fetch(`http://127.0.0.1:${port}/api/extract-document`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data: 'ZmFrZQ==', mimeType: 'image/jpeg', fileName: 'sample-stock-note.jpg' }),
+    });
+    assert.equal(aliasRes.status, 200);
   } finally {
     server.close();
   }

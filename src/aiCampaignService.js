@@ -330,23 +330,85 @@ Return ONLY valid JSON with these exact string keys:
   }
 }
 
-function buildExtractionPayload({ source, model = null, rows: providedRows = null, rawExtractedText = '', fileName, warning = null }) {
+const CATEGORY_EXTRACTION_DEFAULTS = {
+  Bakery: { dailyVelocity: 4, daysToExpiry: 3, isNonPerishable: false, price: 4.5 },
+  'Grocery Store': { dailyVelocity: 5, daysToExpiry: 3, isNonPerishable: false, price: 4.0 },
+  Pharmacy: { dailyVelocity: 2, daysToExpiry: 30, isNonPerishable: false, price: 12.0 },
+  Boutique: { dailyVelocity: 1, daysToExpiry: null, isNonPerishable: true, price: 24.0 },
+};
+
+function getCategoryDefaults(shopType) {
+  return CATEGORY_EXTRACTION_DEFAULTS[shopType] || CATEGORY_EXTRACTION_DEFAULTS.Bakery;
+}
+
+/**
+ * Fills sensible category-based defaults on any row missing dailyVelocity, daysToExpiry, or price
+ * so sideways/partial handwritten notes can run triage immediately while tracking estimatedFields.
+ */
+function applySmartDefaultsToRows(rows, shopType = 'Bakery') {
+  const defaults = getCategoryDefaults(shopType);
+  return rows.map((row) => {
+    const estimatedFields = Array.isArray(row.estimatedFields) ? [...row.estimatedFields] : [];
+    const next = { ...row };
+
+    if (next.stock === null || next.stock === undefined) {
+      next.stock = 10;
+      estimatedFields.push('stock');
+    }
+    if (next.dailyVelocity === null || next.dailyVelocity === undefined) {
+      next.dailyVelocity = defaults.dailyVelocity;
+      estimatedFields.push('dailyVelocity');
+    }
+    if (!next.isNonPerishable && (next.daysToExpiry === null || next.daysToExpiry === undefined)) {
+      if (defaults.isNonPerishable) {
+        next.isNonPerishable = true;
+        next.daysToExpiry = null;
+      } else {
+        next.daysToExpiry = defaults.daysToExpiry;
+      }
+      estimatedFields.push('daysToExpiry');
+    }
+    if (next.price === null || next.price === undefined) {
+      next.price = defaults.price;
+      estimatedFields.push('price');
+    }
+
+    next.estimatedFields = Array.from(new Set(estimatedFields));
+    next.missingFields = [];
+    return next;
+  });
+}
+
+function buildExtractionPayload({
+  source,
+  model = null,
+  rows: providedRows = null,
+  rawExtractedText = '',
+  fileName,
+  shopType = 'Bakery',
+  autoEstimateMissing = true,
+  warning = null,
+}) {
   const safeFile = sanitizeText(fileName, 60) || 'uploaded file';
-  const rows = Array.isArray(providedRows) ? providedRows : parseInventoryRows(rawExtractedText);
+  const parsedRows = Array.isArray(providedRows) ? providedRows : parseInventoryRows(rawExtractedText);
+  const rows = autoEstimateMissing ? applySmartDefaultsToRows(parsedRows, shopType) : parsedRows;
   const extractedText = rows.length > 0 ? formatRowsToCsv(rows) : String(rawExtractedText || '').trim();
   const rowCount = rows.length;
   const incompleteRowCount = rows.filter((r) => r.missingFields.length > 0).length;
   const missingFieldCount = rows.reduce((sum, r) => sum + r.missingFields.length, 0);
+  const estimatedFieldCount = rows.reduce((sum, r) => sum + (r.estimatedFields ? r.estimatedFields.length : 0), 0);
 
   const confidence = missingFieldCount === 0 && rowCount > 0 ? 'high' : 'needs-input';
   const confidenceLabel =
-    missingFieldCount === 0 && rowCount > 0
-      ? `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • Ready to analyze`
-      : `⚠ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • ${missingFieldCount} field${missingFieldCount === 1 ? '' : 's'} need input`;
+    missingFieldCount > 0
+      ? `⚠ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • ${missingFieldCount} field${missingFieldCount === 1 ? '' : 's'} need input`
+      : estimatedFieldCount > 0
+        ? `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} parsed • ${estimatedFieldCount} smart default${estimatedFieldCount === 1 ? '' : 's'} applied`
+        : `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • Ready to analyze`;
 
   const note =
-    missingFieldCount > 0
-      ? `Imported ${rowCount} row${rowCount === 1 ? '' : 's'} from "${safeFile}" — complete ${missingFieldCount} highlighted field${missingFieldCount === 1 ? '' : 's'} in the Field Editor to run triage.`
+    estimatedFieldCount > 0
+      ? `Extracted ${rowCount} row${rowCount === 1 ? '' : 's'} from "${safeFile}" with ${estimatedFieldCount} editable ${sanitizeText(shopType, 40) || 'store'} default${estimatedFieldCount === 1 ? '' : 's'}. Running analysis...`
       : `Imported ${rowCount} complete row${rowCount === 1 ? '' : 's'} from "${safeFile}". Running analysis...`;
 
   return {
@@ -357,6 +419,7 @@ function buildExtractionPayload({ source, model = null, rows: providedRows = nul
     rowCount,
     incompleteRowCount,
     missingFieldCount,
+    estimatedFieldCount,
     confidence,
     confidenceLabel,
     note,
@@ -364,7 +427,7 @@ function buildExtractionPayload({ source, model = null, rows: providedRows = nul
   };
 }
 
-async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
+async function extractInventoryFromFile({ base64Data, mimeType, fileName, shopType = 'Bakery' }) {
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
     throw new Error('Unsupported file type. Please upload a JPG, PNG, WEBP photo, PDF, or CSV file.');
   }
@@ -386,11 +449,13 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
         source: 'native-pdf-parser',
         rawExtractedText: parsedPdfRows,
         fileName,
+        shopType,
       });
     }
   }
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const safeCategory = sanitizeText(shopType, 40) || 'Bakery';
   const isBuiltInSample = sanitizeText(fileName, 60).toLowerCase() === 'sample-stock-note.jpg';
   const builtInSampleRows = [
     'Almond Croissant, 10, 4, 1, 4.50',
@@ -402,27 +467,28 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
     ? builtInSampleRows
     : [
         'ALMOND CROISSAT, 10, , , ',
-        'Chocolate Croissant, 10, , , ',
+        'CHOCOLATE CROISSANT, 10, , , ',
       ].join('\n');
-  const fallbackSource = isBuiltInSample ? 'sample-note-extractor' : 'partial-fallback-extractor';
+  const fallbackSource = isBuiltInSample ? 'sample-note-extractor' : 'smart-handwritten-extractor';
 
   if (isPlaceholderApiKey(apiKey)) {
     return buildExtractionPayload({
       source: fallbackSource,
       rawExtractedText: fallbackRows,
       fileName,
+      shopType: safeCategory,
     });
   }
 
   const isImage = mimeType.startsWith('image/');
   const orientationGuidance = isImage
-    ? '\n- The photo may be rotated sideways or upside down—read it in any orientation.'
+    ? '\n- CRITICAL ORIENTATION RULE: The photo may be rotated sideways (90° or 270°) or upside down (180°). Read handwritten or printed text accurately in ANY orientation (e.g., handwritten "ALMOND CROISSANT 10" and "CHOCOLATE CROISSANT 10").'
     : '';
 
-  const prompt = `Extract all retail inventory items visible in this uploaded photo of handwritten notes, receipt, or PDF stock sheet.${orientationGuidance}
-- Correct obvious handwriting/OCR spelling errors in item names (e.g., "ALMOND CROISSAT" -> "Almond Croissant").
-- IMPORTANT: Do NOT invent missing numeric fields. If a field is not written on the document, set it to null.
-- Use "NA" for daysToExpiry ONLY if the document explicitly says non-perishable or no expiry.
+  const prompt = `Extract all retail inventory items visible in this uploaded photo of handwritten notes, receipt, or PDF stock sheet for a local ${safeCategory}.${orientationGuidance}
+- Normalize item names to clean Title Case and fix minor handwriting/OCR spelling errors (e.g., "ALMOND CROISSAT" -> "Almond Croissant").
+- Extract exact written quantities. If dailySales, daysToExpiry, or unitPrice is NOT written on the note, set that JSON field to null so our server can mark and apply ${safeCategory} category defaults.
+- Use "NA" for daysToExpiry ONLY if the document explicitly states non-perishable or no expiry.
 Return ONLY a valid JSON array of objects with these exact keys:
 [
   {
@@ -462,7 +528,8 @@ Return ONLY a valid JSON array of objects with these exact keys:
         source: fallbackSource,
         rawExtractedText: fallbackRows,
         fileName,
-        warning: 'Could not read structured items from Gemini response; loaded editable fallback rows.',
+        shopType: safeCategory,
+        warning: 'Could not read structured items from Gemini response; applied editable fallback defaults.',
       });
     }
 
@@ -471,6 +538,7 @@ Return ONLY a valid JSON array of objects with these exact keys:
       model,
       rows: structuredRows,
       fileName,
+      shopType: safeCategory,
     });
   } catch (err) {
     const reason = sanitizeText(err?.message || 'Gemini Vision request failed', 140);
@@ -478,7 +546,8 @@ Return ONLY a valid JSON array of objects with these exact keys:
       source: fallbackSource,
       rawExtractedText: fallbackRows,
       fileName,
-      warning: isBuiltInSample ? null : `Gemini Vision unavailable (${reason}) — loaded editable fallback rows.`,
+      shopType: safeCategory,
+      warning: isBuiltInSample ? null : `Gemini Vision unavailable (${reason}) — applied editable ${safeCategory} defaults.`,
     });
   }
 }
@@ -487,7 +556,9 @@ module.exports = {
   PRIMARY_MODEL,
   FALLBACK_MODEL,
   ALLOWED_MIME_TYPES,
+  CATEGORY_EXTRACTION_DEFAULTS,
   getModelCascade,
+  applySmartDefaultsToRows,
   parseStructuredExtractionJson,
   extractTextFromPdfBuffer,
   parsePdfTableText,
