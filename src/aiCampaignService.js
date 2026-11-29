@@ -1,3 +1,4 @@
+const zlib = require('node:zlib');
 const { sanitizeText } = require('./inventoryEngine');
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -6,6 +7,62 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
   'application/pdf',
 ]);
+
+/**
+ * Extracts readable text from uncompressed or FlateDecode PDF streams without external dependencies.
+ */
+function extractTextFromPdfBuffer(buffer) {
+  const raw = buffer.toString('latin1');
+  const chunks = [];
+
+  // 1. Decompress FlateDecode streams
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRegex.exec(raw)) !== null) {
+    const streamBytes = Buffer.from(match[1], 'latin1');
+    try {
+      const inflated = zlib.inflateSync(streamBytes).toString('utf8');
+      chunks.push(inflated);
+    } catch {
+      chunks.push(streamBytes.toString('utf8'));
+    }
+  }
+
+  const combined = chunks.length > 0 ? chunks.join('\n') : raw;
+  // Extract text inside PDF (...) literal strings
+  const textTokens = [];
+  const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+  let tMatch;
+  while ((tMatch = parenRegex.exec(combined)) !== null) {
+    const cleaned = tMatch[1]
+      .replace(/\\n/g, ' ')
+      .replace(/\\r/g, ' ')
+      .replace(/\\\(/g, '(')
+      .replace(/\\\)/g, ')')
+      .trim();
+    if (cleaned) textTokens.push(cleaned);
+  }
+
+  return textTokens.join(' ');
+}
+
+/**
+ * Reconstructs structured 5-column rows from extracted PDF tokens (e.g., Stock Entries.pdf).
+ */
+function parsePdfTableText(pdfText) {
+  // Match pattern: <Item Name> <Stock> <DailySales> <DaysToExpiry|NA> $<Price>
+  const rowPattern =
+    /([A-Za-z][A-Za-z0-9\s()\-&/]+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+|NA|N\/A|-)\s+\$?(\d+(?:\.\d+)?)/gi;
+
+  const rows = [];
+  let m;
+  while ((m = rowPattern.exec(pdfText)) !== null) {
+    const name = sanitizeText(m[1], 80).replace(/^(Item Name|Stock Qty|Daily Sales|Days to Expiry|Unit Price)\s*/i, '').trim();
+    if (!name || /item name|unit price/i.test(name)) continue;
+    rows.push(`${name}, ${m[2]}, ${m[3]}, ${m[4].toUpperCase()}, ${m[5]}`);
+  }
+  return rows.join('\n');
+}
 
 const ALLOWED_TONES = new Set(['warm', 'urgent', 'vip']);
 
@@ -185,6 +242,22 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
     throw new Error('File is too large. Please upload an image or PDF under 4 MB.');
   }
 
+  // Try deterministic zero-dependency PDF text extraction first for digital PDFs
+  if (mimeType === 'application/pdf') {
+    const pdfBuffer = Buffer.from(base64Data, 'base64');
+    const pdfText = extractTextFromPdfBuffer(pdfBuffer);
+    const parsedPdfRows = parsePdfTableText(pdfText);
+    if (parsedPdfRows) {
+      return {
+        source: 'native-pdf-parser',
+        confidence: 'high',
+        confidenceLabel: 'High Confidence • Native PDF Parser',
+        extractedText: parsedPdfRows,
+        note: `Extracted inventory table directly from "${sanitizeText(fileName, 60) || 'PDF document'}".`,
+      };
+    }
+  }
+
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
 
@@ -205,11 +278,16 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
     };
   }
 
+  const isImage = mimeType.startsWith('image/');
+  const orientationGuidance = isImage
+    ? `\n- The photo may be rotated sideways or upside down—read it in any orientation.\n- If handwritten notes only list item name and stock quantity (e.g. 'Almond Croissant 10'), output Almond Croissant, 10, 4, 2, 4.50 using sensible retail defaults so the shop owner can adjust the estimated fields.`
+    : '';
+
   const prompt = `Extract all retail inventory items from this uploaded photo of handwritten notes, receipt, or PDF stock sheet.
 Format EVERY item as one CSV line with these exact 5 columns:
 Item Name, Stock Qty, Daily Sales Avg, Days Until Expiry, Unit Price
 
-Rules:
+Rules:${orientationGuidance}
 - Estimate sensible numeric defaults if daily sales or price is missing (e.g., 2 for daily sales, 5.00 for price).
 - Use NA if the item is non-perishable or has no expiry date.
 - Return ONLY the comma-separated lines with no markdown fences, headers, or extra commentary.`;
@@ -269,7 +347,9 @@ Rules:
       confidence: 'high',
       confidenceLabel: 'High Confidence • Gemini Vision',
       extractedText: text,
-      note: `Extracted inventory rows from "${sanitizeText(fileName, 60) || 'document'}" via Gemini Vision.`,
+      note: isImage
+        ? `Extracted rows from "${sanitizeText(fileName, 60) || 'photo'}" via Gemini Vision — use "Fill / Edit Individual Fields" to tweak any estimated defaults.`
+        : `Extracted inventory rows from "${sanitizeText(fileName, 60) || 'document'}" via Gemini Vision.`,
     };
   } catch {
     return {
@@ -284,6 +364,8 @@ Rules:
 
 module.exports = {
   ALLOWED_MIME_TYPES,
+  extractTextFromPdfBuffer,
+  parsePdfTableText,
   buildDeterministicCampaign,
   buildGeminiEndpoint,
   generateNeighborhoodCampaign,

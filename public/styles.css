@@ -306,6 +306,41 @@ textarea {
   background: #e2e8f0;
 }
 
+.btn-sm {
+  font-size: 0.82rem;
+  padding: 0.38rem 0.7rem;
+}
+
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.structured-editor {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 0.85rem;
+  background: #f8fafc;
+}
+
+.structured-editor table {
+  font-size: 0.82rem;
+}
+
+.structured-editor th,
+.structured-editor td {
+  padding: 0.35rem 0.4rem;
+}
+
+.structured-editor input {
+  font-size: 0.82rem;
+  border: 1px solid #94a3b8;
+  border-radius: 4px;
+}
+
 .status-banner {
   margin-bottom: 0.75rem;
   font-weight: 600;

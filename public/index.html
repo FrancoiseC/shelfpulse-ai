@@ -82,6 +82,30 @@
           <small id="format-hint" class="help-text">Paste directly from Excel/Google Sheets or use <code>NA</code> for non-perishable items.</small>
         </div>
 
+        <div class="editor-toolbar">
+          <button type="button" id="toggle-grid-btn" class="btn btn-secondary btn-sm">
+            ✎ Fill / Edit Individual Fields
+          </button>
+          <button type="button" id="add-row-btn" class="btn btn-secondary btn-sm" hidden>
+            + Add Item Row
+          </button>
+        </div>
+
+        <div id="structured-editor" class="structured-editor" hidden>
+          <table aria-label="Editable inventory fields">
+            <thead>
+              <tr>
+                <th scope="col">Item Name</th>
+                <th scope="col">Stock</th>
+                <th scope="col">Daily Sales</th>
+                <th scope="col">Expiry (d)</th>
+                <th scope="col">Price ($)</th>
+              </tr>
+            </thead>
+            <tbody id="structured-tbody"></tbody>
+          </table>
+        </div>
+
         <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
 
         <button type="submit" id="analyze-btn" class="btn btn-primary">

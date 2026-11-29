@@ -42,6 +42,60 @@ const statusBanner = document.getElementById('status-banner');
 const analyzeBtn = document.getElementById('analyze-btn');
 const confidenceBadge = document.getElementById('upload-confidence-badge');
 const toneSelect = document.getElementById('tone-select');
+const toggleGridBtn = document.getElementById('toggle-grid-btn');
+const addRowBtn = document.getElementById('add-row-btn');
+const structuredEditor = document.getElementById('structured-editor');
+const structuredTbody = document.getElementById('structured-tbody');
+
+function syncTextareaFromGrid() {
+  if (!structuredTbody) return;
+  const rows = Array.from(structuredTbody.querySelectorAll('tr')).map((tr) => {
+    const inputs = tr.querySelectorAll('input');
+    return Array.from(inputs).map((inp) => inp.value.trim() || '0').join(', ');
+  });
+  rawInput.value = rows.join('\n');
+  updateParserPreview();
+}
+
+function appendGridRow(vals = ['', '10', '2', '3', '5.00']) {
+  if (!structuredTbody) return;
+  const tr = document.createElement('tr');
+  const labels = ['Item Name', 'Stock Qty', 'Daily Sales', 'Days to Expiry', 'Unit Price'];
+  vals.forEach((val, idx) => {
+    const td = document.createElement('td');
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.value = val;
+    inp.setAttribute('aria-label', labels[idx]);
+    inp.style.width = idx === 0 ? '140px' : '64px';
+    inp.style.padding = '0.3rem 0.4rem';
+    inp.addEventListener('input', syncTextareaFromGrid);
+    td.appendChild(inp);
+    tr.appendChild(td);
+  });
+  structuredTbody.appendChild(tr);
+}
+
+function populateGridFromTextarea() {
+  if (!structuredTbody) return;
+  structuredTbody.innerHTML = '';
+  const lines = rawInput.value
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  for (const line of lines) {
+    const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
+    const parts = line.split(delimiter).map((p) => p.trim());
+    if (parts[0] && (parts[0].toLowerCase() === 'item' || parts[0].toLowerCase() === 'name')) continue;
+    appendGridRow([
+      parts[0] || '',
+      parts[1] || '10',
+      parts[2] || '2',
+      parts[3] || 'NA',
+      (parts[4] || '0').replace(/[^0-9.]/g, ''),
+    ]);
+  }
+}
 
 function setConfidenceBadge(label, level) {
   if (!confidenceBadge) return;
@@ -99,6 +153,9 @@ function loadPreset(key) {
   statusBanner.textContent = '';
   setConfidenceBadge('', '');
   updateParserPreview();
+  if (structuredEditor && !structuredEditor.hidden) {
+    populateGridFromTextarea();
+  }
 }
 
 document.querySelectorAll('[data-preset]').forEach((btn) => {
@@ -256,6 +313,9 @@ if (fileInput) {
         const text = await file.text();
         rawInput.value = text.trim();
         updateParserPreview();
+        if (structuredEditor && !structuredEditor.hidden) {
+          populateGridFromTextarea();
+        }
         setConfidenceBadge('Exact CSV Match • 100%', 'high');
         statusBanner.textContent = `Loaded spreadsheet "${file.name}". Running analysis...`;
         await handleAnalyze();
@@ -291,6 +351,9 @@ if (fileInput) {
 
       rawInput.value = data.extractedText;
       updateParserPreview();
+      if (structuredEditor && !structuredEditor.hidden) {
+        populateGridFromTextarea();
+      }
       setConfidenceBadge(
         data.confidenceLabel || (data.source === 'gemini-vision' ? 'High Confidence • Gemini Vision' : 'Demo Preview • Verify Rows'),
         data.confidence === 'high' || data.source === 'gemini-vision' ? 'high' : 'warn'
@@ -314,7 +377,29 @@ if (toneSelect) {
   });
 }
 
-rawInput.addEventListener('input', updateParserPreview);
+if (toggleGridBtn) {
+  toggleGridBtn.addEventListener('click', () => {
+    const opening = structuredEditor.hidden;
+    if (opening) populateGridFromTextarea();
+    structuredEditor.hidden = !opening;
+    addRowBtn.hidden = !opening;
+    toggleGridBtn.textContent = opening ? 'Hide Field Editor' : '✎ Fill / Edit Individual Fields';
+  });
+}
+
+if (addRowBtn) {
+  addRowBtn.addEventListener('click', () => {
+    appendGridRow();
+    syncTextareaFromGrid();
+  });
+}
+
+rawInput.addEventListener('input', () => {
+  updateParserPreview();
+  if (document.activeElement === rawInput && structuredEditor && !structuredEditor.hidden) {
+    populateGridFromTextarea();
+  }
+});
 form.addEventListener('submit', handleAnalyze);
 
 // Load default bakery preset and sync initial dashboard state on startup

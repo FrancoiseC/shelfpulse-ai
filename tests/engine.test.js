@@ -1,9 +1,12 @@
+const zlib = require('node:zlib');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseRawInventory, analyzeInventory, sanitizeText } = require('../src/inventoryEngine');
 const {
   buildDeterministicCampaign,
   buildGeminiEndpoint,
+  extractTextFromPdfBuffer,
+  parsePdfTableText,
   extractInventoryFromFile,
 } = require('../src/aiCampaignService');
 const app = require('../server');
@@ -125,6 +128,32 @@ test('extractInventoryFromFile rejects unsupported MIME types and falls back cle
   } finally {
     if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
   }
+});
+
+test('extractTextFromPdfBuffer and parsePdfTableText extract compressed PDF stock rows natively', async () => {
+  const pdfContent = 'BT (Item Name) Tj (Stock Qty) Tj (Organic Whole Milk 1L) Tj (26) Tj (5) Tj (3) Tj ($4.20) Tj (Truffle Olive Oil) Tj (19) Tj (0.2) Tj (NA) Tj ($18.50) Tj ET';
+  const compressed = zlib.deflateSync(Buffer.from(pdfContent, 'utf8'));
+  const fakePdf = Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n', 'latin1'),
+    compressed,
+    Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1'),
+  ]);
+
+  const extractedText = extractTextFromPdfBuffer(fakePdf);
+  assert.match(extractedText, /Organic Whole Milk 1L/);
+
+  const csvRows = parsePdfTableText(extractedText);
+  assert.match(csvRows, /Organic Whole Milk 1L, 26, 5, 3, 4\.20/);
+  assert.match(csvRows, /Truffle Olive Oil, 19, 0\.2, NA, 18\.50/);
+
+  const result = await extractInventoryFromFile({
+    base64Data: fakePdf.toString('base64'),
+    mimeType: 'application/pdf',
+    fileName: 'Stock Entries.pdf',
+  });
+  assert.equal(result.source, 'native-pdf-parser');
+  assert.equal(result.confidence, 'high');
+  assert.equal(result.extractedText, csvRows);
 });
 
 test('POST /api/analyze returns 200 with structured analysis and campaign', async () => {
