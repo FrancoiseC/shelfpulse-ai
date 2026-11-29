@@ -15,7 +15,7 @@ const {
   buildDeterministicCampaign,
 } = require('../public/inventoryParser');
 
-const VISION_MODEL = 'gemini-3.5-flash-lite';
+const VISION_MODEL = 'gemini-2.5-flash';
 const VISION_MAX_OUTPUT_TOKENS = 512;
 const MAX_CACHE_ENTRIES = 200;
 

@@ -230,13 +230,13 @@ test('buildDeterministicCampaign produces warm copy, flash deal cards, lowercase
   assert.match(vip.whatsappMessage, /for morning commuters & students/);
 });
 
-test('vision config defaults to lowest-cost gemini-3.5-flash-lite with maxOutputTokens 512', () => {
+test('vision config defaults to lowest-cost gemini-2.5-flash with maxOutputTokens 512', () => {
   const prevModel = process.env.GEMINI_MODEL;
   delete process.env.GEMINI_MODEL;
   try {
-    assert.equal(VISION_MODEL, 'gemini-3.5-flash-lite');
+    assert.equal(VISION_MODEL, 'gemini-2.5-flash');
     assert.equal(VISION_MAX_OUTPUT_TOKENS, 512);
-    assert.equal(getVisionModel(), 'gemini-3.5-flash-lite');
+    assert.equal(getVisionModel(), 'gemini-2.5-flash');
   } finally {
     if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
   }
