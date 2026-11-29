@@ -234,6 +234,42 @@ body {
   background: #ffffff;
 }
 
+.upload-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.upload-loading[hidden] {
+  display: none;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2.5px solid #cbd5e1;
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  animation: shelfpulse-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+@keyframes shelfpulse-spin {
+  to { transform: rotate(360deg); }
+}
+
+.status-banner.status-error {
+  color: var(--danger-text);
+  background: var(--danger-bg);
+  border: 1px solid #fca5a5;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+}
+
 .sample-meta-row {
   display: flex;
   align-items: center;

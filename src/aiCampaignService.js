@@ -1,5 +1,15 @@
 const zlib = require('node:zlib');
-const { sanitizeText, parseInventoryRows, formatRowsToCsv } = require('./inventoryEngine');
+const { GoogleGenAI } = require('@google/genai');
+const {
+  sanitizeText,
+  normalizeItemName,
+  parseInventoryRows,
+  formatRowsToCsv,
+} = require('./inventoryEngine');
+const { parseOptionalNumber, parseExpiryCell } = require('../public/inventoryParser');
+
+const PRIMARY_MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -50,14 +60,15 @@ function extractTextFromPdfBuffer(buffer) {
  * Reconstructs structured 5-column rows from extracted PDF tokens (e.g., Stock Entries.pdf).
  */
 function parsePdfTableText(pdfText) {
-  // Match pattern: <Item Name> <Stock> <DailySales> <DaysToExpiry|NA> $<Price>
   const rowPattern =
     /([A-Za-z][A-Za-z0-9\s()\-&/]+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+|NA|N\/A|-)\s+\$?(\d+(?:\.\d+)?)/gi;
 
   const rows = [];
   let m;
   while ((m = rowPattern.exec(pdfText)) !== null) {
-    const name = sanitizeText(m[1], 80).replace(/^(Item Name|Stock Qty|Daily Sales|Days to Expiry|Unit Price)\s*/i, '').trim();
+    const name = sanitizeText(m[1], 80)
+      .replace(/^(Item Name|Stock Qty|Daily Sales|Days to Expiry|Unit Price)\s*/i, '')
+      .trim();
     if (!name || /item name|unit price/i.test(name)) continue;
     rows.push(`${name}, ${m[2]}, ${m[3]}, ${m[4].toUpperCase()}, ${m[5]}`);
   }
@@ -83,6 +94,92 @@ function formatHumanExpiryHint(daysToExpiry) {
   if (daysToExpiry <= 1) return 'last day — baked fresh!';
   if (daysToExpiry === 2) return 'expires tomorrow';
   return `only ${daysToExpiry} days left`;
+}
+
+function isPlaceholderApiKey(apiKey) {
+  return !apiKey || apiKey === 'your_api_key_here' || apiKey === 'your_gemini_api_key_here';
+}
+
+function getModelCascade() {
+  const configured = (process.env.GEMINI_MODEL || '').trim();
+  const list = [configured || PRIMARY_MODEL, FALLBACK_MODEL];
+  return Array.from(new Set(list.filter(Boolean)));
+}
+
+function createGenAIClient(apiKey) {
+  if (apiKey.startsWith('AQ.')) {
+    return new GoogleGenAI({ vertexai: true, apiKey });
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+async function generateWithModelFallback(apiKey, { contents, config }) {
+  const ai = createGenAIClient(apiKey);
+  const models = getModelCascade();
+  let lastError = null;
+
+  for (const model of models) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config,
+      });
+      const text = typeof response?.text === 'string' ? response.text.trim() : '';
+      if (text) {
+        return { text, model };
+      }
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('Gemini model returned an empty response.');
+}
+
+/**
+ * Converts structured JSON returned by Gemini Vision ({ itemName, stockQty, dailySales, daysToExpiry, unitPrice })
+ * into normalized ShelfPulse inventory row objects preserving missing fields as null.
+ */
+function parseStructuredExtractionJson(rawJsonText) {
+  if (typeof rawJsonText !== 'string' || !rawJsonText.trim()) return [];
+  const cleaned = rawJsonText
+    .replace(/```json\s*/gi, '')
+    .replace(/```\s*/g, '')
+    .trim();
+
+  const parsed = JSON.parse(cleaned);
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.items) ? parsed.items : [];
+  const rows = [];
+
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = normalizeItemName(entry.itemName || entry.name || '');
+    if (!name) continue;
+
+    const stock = parseOptionalNumber(entry.stockQty ?? entry.stock);
+    const dailyVelocity = parseOptionalNumber(entry.dailySales ?? entry.dailyVelocity);
+    const expiryParsed = parseExpiryCell(entry.daysToExpiry ?? entry.expiry);
+    const price = parseOptionalNumber(entry.unitPrice ?? entry.price, true);
+
+    const missingFields = [];
+    if (stock === null) missingFields.push('stock');
+    if (dailyVelocity === null) missingFields.push('dailyVelocity');
+    if (expiryParsed.missing) missingFields.push('daysToExpiry');
+    if (price === null) missingFields.push('price');
+
+    rows.push({
+      name,
+      stock,
+      dailyVelocity,
+      daysToExpiry: expiryParsed.value,
+      isNonPerishable: expiryParsed.isNonPerishable,
+      price,
+      missingFields,
+    });
+  }
+
+  return rows;
 }
 
 function buildDeterministicCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
@@ -159,22 +256,8 @@ function buildDeterministicCampaign({ shopName, shopType, analysis, tone = 'warm
   };
 }
 
-function buildGeminiEndpoint(model, apiKey) {
-  const encodedModel = encodeURIComponent(model);
-  const encodedKey = encodeURIComponent(apiKey);
-  if (apiKey.startsWith('AQ.')) {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent?key=${encodedKey}`;
-  }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent?key=${encodedKey}`;
-}
-
-function isPlaceholderApiKey(apiKey) {
-  return !apiKey || apiKey === 'your_api_key_here' || apiKey === 'your_gemini_api_key_here';
-}
-
 async function generateNeighborhoodCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
   const safeTone = normalizeTone(tone);
   const safeAudience = sanitizeText(audience, 80);
 
@@ -218,36 +301,22 @@ Return ONLY valid JSON with these exact string keys:
 }`;
 
   try {
-    const endpoint = buildGeminiEndpoint(model, apiKey);
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.4,
-          responseMimeType: 'application/json',
-        },
-      }),
+    const { text, model } = await generateWithModelFallback(apiKey, {
+      contents: prompt,
+      config: {
+        temperature: 0.4,
+        responseMimeType: 'application/json',
+      },
     });
 
-    if (!response.ok) {
-      return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
-    }
-
-    const data = await response.json();
-    const rawJson = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawJson) {
-      return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
-    }
-
-    const parsed = JSON.parse(rawJson);
+    const parsed = JSON.parse(text);
     if (!parsed.whatsappMessage || !parsed.posterHeadline) {
       return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
     }
 
     return {
       source: 'gemini-ai',
+      model,
       tone: safeTone,
       audience: safeAudience,
       whatsappMessage: sanitizeText(parsed.whatsappMessage, 1200),
@@ -261,10 +330,10 @@ Return ONLY valid JSON with these exact string keys:
   }
 }
 
-function buildExtractionPayload({ source, rawExtractedText, fileName }) {
+function buildExtractionPayload({ source, model = null, rows: providedRows = null, rawExtractedText = '', fileName, warning = null }) {
   const safeFile = sanitizeText(fileName, 60) || 'uploaded file';
-  const rows = parseInventoryRows(rawExtractedText);
-  const extractedText = rows.length > 0 ? formatRowsToCsv(rows) : rawExtractedText.trim();
+  const rows = Array.isArray(providedRows) ? providedRows : parseInventoryRows(rawExtractedText);
+  const extractedText = rows.length > 0 ? formatRowsToCsv(rows) : String(rawExtractedText || '').trim();
   const rowCount = rows.length;
   const incompleteRowCount = rows.filter((r) => r.missingFields.length > 0).length;
   const missingFieldCount = rows.reduce((sum, r) => sum + r.missingFields.length, 0);
@@ -282,6 +351,7 @@ function buildExtractionPayload({ source, rawExtractedText, fileName }) {
 
   return {
     source,
+    model,
     rows,
     extractedText,
     rowCount,
@@ -290,6 +360,7 @@ function buildExtractionPayload({ source, rawExtractedText, fileName }) {
     confidence,
     confidenceLabel,
     note,
+    warning,
   };
 }
 
@@ -320,8 +391,6 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
   }
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const model = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
-
   const isBuiltInSample = sanitizeText(fileName, 60).toLowerCase() === 'sample-stock-note.jpg';
   const builtInSampleRows = [
     'Almond Croissant, 10, 4, 1, 4.50',
@@ -329,7 +398,6 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
     'Sourdough Loaf, 6, 4, 1, 7.50',
   ].join('\n');
 
-  // Honest partial handwritten fallback for arbitrary photos; complete 3-row extraction for built-in sample photo
   const fallbackRows = isBuiltInSample
     ? builtInSampleRows
     : [
@@ -348,86 +416,83 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName }) {
 
   const isImage = mimeType.startsWith('image/');
   const orientationGuidance = isImage
-    ? `\n- The photo may be rotated sideways or upside down—read it in any orientation.`
+    ? '\n- The photo may be rotated sideways or upside down—read it in any orientation.'
     : '';
 
-  const prompt = `Extract all retail inventory items visible in this uploaded photo of handwritten notes, receipt, or PDF stock sheet.
-Format EVERY item as one CSV line with these exact 5 columns:
-Item Name, Stock Qty, Daily Sales Avg, Days Until Expiry, Unit Price
-
-Rules:${orientationGuidance}
+  const prompt = `Extract all retail inventory items visible in this uploaded photo of handwritten notes, receipt, or PDF stock sheet.${orientationGuidance}
 - Correct obvious handwriting/OCR spelling errors in item names (e.g., "ALMOND CROISSAT" -> "Almond Croissant").
-- IMPORTANT: Do NOT invent or guess missing numeric fields. If a handwritten note only lists Item Name and Stock Qty (e.g., "Almond Croissant 10"), leave Daily Sales, Days Until Expiry, and Unit Price BLANK: "Almond Croissant, 10, , , ".
-- Use NA ONLY if the document explicitly says non-perishable or no expiry.
-- Return ONLY the comma-separated lines with no markdown fences, headers, or extra commentary.`;
+- IMPORTANT: Do NOT invent missing numeric fields. If a field is not written on the document, set it to null.
+- Use "NA" for daysToExpiry ONLY if the document explicitly says non-perishable or no expiry.
+Return ONLY a valid JSON array of objects with these exact keys:
+[
+  {
+    "itemName": "string",
+    "stockQty": number | null,
+    "dailySales": number | null,
+    "daysToExpiry": number | "NA" | null,
+    "unitPrice": number | null
+  }
+]`;
 
   try {
-    const endpoint = buildGeminiEndpoint(model, apiKey);
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Data,
-                },
+    const { text, model } = await generateWithModelFallback(apiKey, {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: prompt },
+            {
+              inlineData: {
+                mimeType,
+                data: base64Data,
               },
-            ],
-          },
-        ],
-        generationConfig: { temperature: 0.1 },
-      }),
+            },
+          ],
+        },
+      ],
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+      },
     });
 
-    if (!response.ok) {
+    const structuredRows = parseStructuredExtractionJson(text);
+    if (structuredRows.length === 0) {
       return buildExtractionPayload({
         source: fallbackSource,
         rawExtractedText: fallbackRows,
         fileName,
-      });
-    }
-
-    const data = await response.json();
-    const text = (data?.candidates?.[0]?.content?.parts?.[0]?.text || '')
-      .replace(/```[a-z]*\n?/gi, '')
-      .replace(/```/g, '')
-      .trim();
-
-    if (!text) {
-      return buildExtractionPayload({
-        source: fallbackSource,
-        rawExtractedText: fallbackRows,
-        fileName,
+        warning: 'Could not read structured items from Gemini response; loaded editable fallback rows.',
       });
     }
 
     return buildExtractionPayload({
       source: 'gemini-vision',
-      rawExtractedText: text,
+      model,
+      rows: structuredRows,
       fileName,
     });
-  } catch {
+  } catch (err) {
+    const reason = sanitizeText(err?.message || 'Gemini Vision request failed', 140);
     return buildExtractionPayload({
       source: fallbackSource,
       rawExtractedText: fallbackRows,
       fileName,
+      warning: isBuiltInSample ? null : `Gemini Vision unavailable (${reason}) — loaded editable fallback rows.`,
     });
   }
 }
 
 module.exports = {
+  PRIMARY_MODEL,
+  FALLBACK_MODEL,
   ALLOWED_MIME_TYPES,
+  getModelCascade,
+  parseStructuredExtractionJson,
   extractTextFromPdfBuffer,
   parsePdfTableText,
   formatAudienceForPhrase,
   buildDeterministicCampaign,
-  buildGeminiEndpoint,
   generateNeighborhoodCampaign,
   extractInventoryFromFile,
 };

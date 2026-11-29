@@ -463,8 +463,10 @@ async function handleAnalyze(event) {
     document.getElementById('poster-cta').textContent = campaign.posterCallToAction;
     renderPosterQrCode(buildReserveQrUrl(safeShopTitle, analysis));
 
+    statusBanner.classList.remove('status-error');
     statusBanner.textContent = 'Campaign ready! Share on WhatsApp or print your counter sign.';
   } catch (err) {
+    statusBanner.classList.add('status-error');
     statusBanner.textContent = err.message;
   } finally {
     updateParserPreview();
@@ -496,11 +498,25 @@ document.getElementById('print-poster-btn').addEventListener('click', () => {
 
 const fileInput = document.getElementById('stock-file-input');
 const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
+const uploadLoadingEl = document.getElementById('upload-loading');
+const uploadLoadingText = document.getElementById('upload-loading-text');
+
+function setStatusMessage(message, isError = false) {
+  statusBanner.textContent = message;
+  statusBanner.classList.toggle('status-error', Boolean(isError));
+}
+
+function setUploadLoading(isLoading, label = 'Extracting inventory rows...') {
+  if (!uploadLoadingEl) return;
+  uploadLoadingEl.hidden = !isLoading;
+  if (uploadLoadingText) uploadLoadingText.textContent = label;
+}
 
 async function processUploadedFile(file) {
   if (!file) return;
 
-  statusBanner.textContent = `Reading "${file.name}" and extracting stock rows...`;
+  setStatusMessage(`Reading "${file.name}" and extracting stock rows...`, false);
+  setUploadLoading(true, `Extracting rows from "${file.name}"...`);
 
   try {
     const shouldAppend = !appendUploadToggle || appendUploadToggle.checked;
@@ -519,14 +535,14 @@ async function processUploadedFile(file) {
           `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`,
           'warn'
         );
-        statusBanner.textContent = `Loaded "${file.name}" (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
+        setStatusMessage(`Loaded "${file.name}" (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`, false);
         return;
       }
       if (structuredEditor && !structuredEditor.hidden) {
         populateGridFromTextarea();
       }
       setConfidenceBadge(`✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Exact CSV Match`, 'high');
-      statusBanner.textContent = `Loaded spreadsheet "${file.name}" (${verb}). Running analysis...`;
+      setStatusMessage(`Loaded spreadsheet "${file.name}" (${verb}). Running analysis...`, false);
       await handleAnalyze();
       return;
     }
@@ -574,19 +590,23 @@ async function processUploadedFile(file) {
 
     if (check.missingFieldCount > 0) {
       openFieldEditor();
-      statusBanner.textContent = `From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
+      const msg = data.warning
+        ? `${data.warning} (${verb}). Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`
+        : `From "${file.name}": ${verb}. Complete highlighted fields or click Auto-Fill Defaults & Run Triage.`;
+      setStatusMessage(msg, Boolean(data.warning));
       return;
     }
 
     if (structuredEditor && !structuredEditor.hidden) {
       populateGridFromTextarea();
     }
-    statusBanner.textContent = `From "${file.name}": ${verb}. Running analysis...`;
+    setStatusMessage(`From "${file.name}": ${verb}. Running analysis...`, false);
     await handleAnalyze();
   } catch (err) {
     setConfidenceBadge('Extraction Failed', 'warn');
-    statusBanner.textContent = err.message;
+    setStatusMessage(err.message || 'Unable to extract inventory from uploaded file.', true);
   } finally {
+    setUploadLoading(false);
     if (fileInput) fileInput.value = '';
   }
 }

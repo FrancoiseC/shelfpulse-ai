@@ -10,8 +10,11 @@ const {
   sanitizeText,
 } = require('../src/inventoryEngine');
 const {
+  PRIMARY_MODEL,
+  FALLBACK_MODEL,
+  getModelCascade,
+  parseStructuredExtractionJson,
   buildDeterministicCampaign,
-  buildGeminiEndpoint,
   extractTextFromPdfBuffer,
   parsePdfTableText,
   formatAudienceForPhrase,
@@ -174,12 +177,33 @@ test('buildDeterministicCampaign produces warm natural retail copy, supports ton
   assert.match(vip.whatsappMessage, /for morning commuters & students/);
 });
 
-test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
-  const vertexUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AQ.sample-vertex-placeholder');
-  assert.match(vertexUrl, /^https:\/\/aiplatform\.googleapis\.com\/v1\/publishers\/google\/models\/gemini-2\.5-flash:generateContent\?key=/);
+test('getModelCascade defaults to gemini-4-hydrogen with fallback to gemini-3.5-flash-lite', () => {
+  const prevModel = process.env.GEMINI_MODEL;
+  delete process.env.GEMINI_MODEL;
+  try {
+    assert.equal(PRIMARY_MODEL, 'gemini-4-hydrogen');
+    assert.equal(FALLBACK_MODEL, 'gemini-3.5-flash-lite');
+    assert.deepEqual(getModelCascade(), ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+  } finally {
+    if (prevModel !== undefined) process.env.GEMINI_MODEL = prevModel;
+  }
+});
 
-  const studioUrl = buildGeminiEndpoint('gemini-2.5-flash', 'sample-studio-placeholder');
-  assert.match(studioUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent\?key=/);
+test('parseStructuredExtractionJson normalizes OCR names and preserves missing fields as null', () => {
+  const json = JSON.stringify([
+    { itemName: 'ALMOND CROISSAT', stockQty: 10, dailySales: null, daysToExpiry: null, unitPrice: null },
+    { itemName: 'Sourdough Loaf', stockQty: 6, dailySales: 4, daysToExpiry: 1, unitPrice: 7.5 },
+    { itemName: 'Lavender Honey', stockQty: 15, dailySales: 0.3, daysToExpiry: 'NA', unitPrice: 14 },
+  ]);
+
+  const rows = parseStructuredExtractionJson(json);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].name, 'Almond Croissant');
+  assert.equal(rows[0].stock, 10);
+  assert.deepEqual(rows[0].missingFields, ['dailyVelocity', 'daysToExpiry', 'price']);
+  assert.deepEqual(rows[1].missingFields, []);
+  assert.equal(rows[2].isNonPerishable, true);
+  assert.deepEqual(rows[2].missingFields, []);
 });
 
 test('extractInventoryFromFile validates MIME type, rejects oversized uploads, and returns partial rows cleanly', async () => {
