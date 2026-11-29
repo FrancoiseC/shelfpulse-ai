@@ -135,7 +135,7 @@ function getVisionModel() {
 }
 
 function createGenAIClient(apiKey) {
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI(apiKey.startsWith('AQ.') ? { vertexai: true, apiKey } : { apiKey });
 }
 
 function getCategoryDefaults(shopType) {
