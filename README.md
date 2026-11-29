@@ -81,7 +81,7 @@ Rather than overstating loss as `Stock × Price`, ShelfPulse AI accounts for bas
                                 ▼
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ Node.js + Express Backend (server.js)                                    │
-│  • Strict CSP (script-src 'self'), X-Frame-Options, nosniff              │
+│  • src/securityMiddleware.js (magic-byte check, HSTS, CSP, rate limit)   │
 │  • SHA-256 extraction cache (X-ShelfPulse-Cache: HIT -> $0 repeat cost)  │
 │  • src/inventoryEngine.js (Node wrapper over shared UMD parser/engine)   │
 │  • src/aiCampaignService.js (@google/genai gemini-flash-latest,        │
@@ -95,6 +95,7 @@ Rather than overstating loss as `Stock × Price`, ShelfPulse AI accounts for bas
 
 ```bash
 npm install
+npm run lint
 npm test
 npm start
 ```
