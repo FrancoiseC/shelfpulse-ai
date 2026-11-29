@@ -3,7 +3,7 @@
 **ShelfPulse AI** turns handwritten shelf notes, PDF stock sheets, and CSV/spreadsheet exports into zero-waste **WhatsApp neighborhood flash campaigns** and **print-ready in-store counter signs** for independent local retailers (bakeries, corner groceries, pharmacies, and boutiques).
 
 - **Live Demo (Google Cloud Run):** https://shelfpulse-ai-966885321713.us-east1.run.app
-- **AI SDK & Cost Protection:** Official `@google/genai` SDK (`gemini-3.5-flash-lite`, `maxOutputTokens: 512`), client-side `<canvas>` JPEG compression (`<= 1024px`), in-memory SHA-256 deduplication cache, IP rate limiting (15 calls / 15 min), and 100% deterministic client-side triage & campaign generation ($0 API cost).
+- **AI SDK & Cost Protection:** Official `@google/genai` SDK (`gemini-flash-latest`, `maxOutputTokens: 512`), client-side `<canvas>` JPEG compression (`<= 1024px`), in-memory SHA-256 deduplication cache, IP rate limiting (15 calls / 15 min), and 100% deterministic client-side triage & campaign generation ($0 API cost).
 - **License:** MIT (`LICENSE`); built-in sample photo (`public/sample-stock-note.jpg`) is CC0 / Public Domain.
 
 ---
@@ -65,7 +65,7 @@ Rather than overstating loss as `Stock × Price`, ShelfPulse AI accounts for bas
 │  • Strict CSP (script-src 'self'), X-Frame-Options, nosniff              │
 │  • SHA-256 extraction cache (X-ShelfPulse-Cache: HIT -> $0 repeat cost)  │
 │  • src/inventoryEngine.js (Node wrapper over shared UMD parser/engine)   │
-│  • src/aiCampaignService.js (@google/genai gemini-3.5-flash-lite,        │
+│  • src/aiCampaignService.js (@google/genai gemini-flash-latest,        │
 │    maxOutputTokens: 512, native node:zlib PDF parser)                    │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
