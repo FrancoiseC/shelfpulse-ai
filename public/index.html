@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShelfPulse AI — Smart Inventory & Local Flash Promo Engine</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header" role="banner">
+    <div class="container header-inner">
+      <div>
+        <h1>ShelfPulse AI</h1>
+        <p class="subtitle">Turn paper stock logs into zero-waste WhatsApp & in-store flash sales</p>
+      </div>
+      <span class="badge" aria-label="Built for neighborhood merchants">Local Merchant Edition</span>
+    </div>
+  </header>
+
+  <main id="main-content" class="container layout-grid" role="main">
+    <section class="card" aria-labelledby="input-heading">
+      <h2 id="input-heading">1. Daily Stock Log Input</h2>
+      <p class="help-text">
+        Load a neighborhood shop preset or paste rows from your notebook/spreadsheet:
+        <code>Item Name, Stock Qty, Daily Sales, Days to Expiry, Unit Price</code>
+      </p>
+
+      <div class="preset-bar" role="group" aria-label="Sample store presets">
+        <button type="button" class="btn btn-secondary" data-preset="bakery">Neighborhood Bakery</button>
+        <button type="button" class="btn btn-secondary" data-preset="grocery">Corner Grocery</button>
+        <button type="button" class="btn btn-secondary" data-preset="pharmacy">Local Pharmacy</button>
+      </div>
+
+      <form id="inventory-form" novalidate>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="shop-name">Store Name</label>
+            <input id="shop-name" name="shopName" type="text" maxlength="60" value="Sunrise Artisan Bakery" required />
+          </div>
+          <div class="form-group">
+            <label for="shop-type">Store Category</label>
+            <select id="shop-type" name="shopType">
+              <option value="Bakery">Bakery</option>
+              <option value="Grocery Store">Grocery Store</option>
+              <option value="Pharmacy">Pharmacy</option>
+              <option value="Boutique">Boutique</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="raw-inventory">Stock Entries (One item per line)</label>
+          <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint"></textarea>
+          <small id="format-hint" class="help-text">Use <code>NA</code> for non-perishable boutique or pharmacy items.</small>
+        </div>
+
+        <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
+
+        <button type="submit" id="analyze-btn" class="btn btn-primary">
+          Analyze Stock & Generate Local Campaign
+        </button>
+      </form>
+    </section>
+
+    <section class="results-column" aria-labelledby="results-heading">
+      <h2 id="results-heading" class="sr-only">Inventory Triage & Marketing Output</h2>
+
+      <div class="kpi-grid" role="region" aria-label="Inventory health summary">
+        <div class="kpi-card kpi-danger">
+          <span class="kpi-label">Expiring Soon</span>
+          <strong id="kpi-expiring" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-warning">
+          <span class="kpi-label">Dead Stock</span>
+          <strong id="kpi-dead" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-alert">
+          <span class="kpi-label">Stockout Risks</span>
+          <strong id="kpi-stockout" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-neutral">
+          <span class="kpi-label">Capital at Risk</span>
+          <strong id="kpi-capital" class="kpi-value">$0.00</strong>
+        </div>
+      </div>
+
+      <article class="card" aria-labelledby="triage-heading">
+        <h3 id="triage-heading">2. Actionable Stock Alerts</h3>
+        <div id="bundle-callout" class="bundle-callout" hidden></div>
+        <div id="reorder-callout" class="reorder-callout" hidden></div>
+        <div class="table-wrapper">
+          <table aria-label="Prioritized inventory alerts">
+            <thead>
+              <tr>
+                <th scope="col">Item</th>
+                <th scope="col">Stock / Cover</th>
+                <th scope="col">Status</th>
+                <th scope="col">Suggested Action</th>
+              </tr>
+            </thead>
+            <tbody id="alerts-tbody">
+              <tr>
+                <td colspan="4">Run an analysis to see expiring items, dead stock, and reorder alerts.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="whatsapp-heading">
+        <div class="card-header-flex">
+          <h3 id="whatsapp-heading">3. WhatsApp Neighborhood Broadcast</h3>
+          <span id="ai-source-badge" class="source-pill">Ready</span>
+        </div>
+        <label for="whatsapp-output" class="sr-only">Generated WhatsApp message</label>
+        <textarea id="whatsapp-output" rows="6" readonly></textarea>
+        <div class="action-row">
+          <button type="button" id="copy-whatsapp-btn" class="btn btn-secondary">Copy Message</button>
+          <a id="share-whatsapp-link" class="btn btn-primary" href="https://wa.me/" target="_blank" rel="noopener noreferrer">
+            Open in WhatsApp
+          </a>
+        </div>
+      </article>
+
+      <article class="card" aria-labelledby="poster-heading">
+        <div class="card-header-flex">
+          <h3 id="poster-heading">4. In-Store Counter Flash Display</h3>
+          <button type="button" id="print-poster-btn" class="btn btn-secondary">Print Sign</button>
+        </div>
+        <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign">
+          <p class="poster-kicker" id="poster-shop-label">NEIGHBORHOOD SPECIAL</p>
+          <h4 id="poster-headline">FRESH DAILY SAVINGS IN STORE TODAY</h4>
+          <p id="poster-subheadline">Analyze your stock log to generate a ready-to-print shelf sign.</p>
+          <p class="poster-cta" id="poster-cta">Ask at the counter while supplies last!</p>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <footer class="site-footer" role="contentinfo">
+    <div class="container">
+      <p>ShelfPulse AI — Built for independent neighborhood retailers.</p>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "shelfpulse-ai",
+  "version": "1.0.0",
+  "description": "AI-assisted inventory triage and local WhatsApp/in-store flash campaign generator for neighborhood shops.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/engine.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
