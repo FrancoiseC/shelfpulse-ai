@@ -1,8 +1,10 @@
 const {
   MAX_RAW_LENGTH,
   sanitizeText,
+  getBaseSkuName,
   normalizeItemName,
   parseInventoryRows,
+  consolidateBatches,
   formatRowsToCsv,
   mergeInventoryRows,
   computeFlashPrice,
@@ -12,6 +14,8 @@ const {
   acceptRowEstimate,
   acceptAllEstimates,
   getRowEstimateStatus,
+  getCellProvenance,
+  hasUnverifiedEstimates,
 } = require('../public/inventoryParser');
 
 /**
@@ -48,8 +52,10 @@ function parseRawInventory(rawText) {
 
 module.exports = {
   sanitizeText,
+  getBaseSkuName,
   normalizeItemName,
   parseInventoryRows,
+  consolidateBatches,
   formatRowsToCsv,
   mergeInventoryRows,
   computeFlashPrice,
@@ -60,4 +66,6 @@ module.exports = {
   acceptRowEstimate,
   acceptAllEstimates,
   getRowEstimateStatus,
+  getCellProvenance,
+  hasUnverifiedEstimates,
 };

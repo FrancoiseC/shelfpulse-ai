@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   parseRawInventory,
   parseInventoryRows,
+  consolidateBatches,
   mergeInventoryRows,
   normalizeItemName,
   computeFlashPrice,
@@ -14,6 +15,8 @@ const {
   acceptRowEstimate,
   acceptAllEstimates,
   getRowEstimateStatus,
+  getCellProvenance,
+  hasUnverifiedEstimates,
 } = require('../src/inventoryEngine');
 const {
   VISION_MODEL,
@@ -81,36 +84,65 @@ test('normalizeItemName fixes OCR typos and parseInventoryRows preserves partial
   assert.deepEqual(partial[2].missingFields, []);
 });
 
-test('mergeInventoryRows appends new rows, deduplicates exact matches, and preserves distinct quantities', () => {
+test('mergeInventoryRows consolidates matching expiry+price stock and labels differing batches Batch A / Batch B', () => {
   const existing = [
+    'Chocolate Croissant, 10, 3, 2, 4.75',
     'Organic Whole Milk 1L, 26, 5, 3, 4.20',
-    'Hass Avocados (Ripe), 40, 8, 2, 1.80',
   ].join('\n');
 
-  const appended = mergeInventoryRows(existing, 'ALMOND CROISSAT 10\nChocolate Croissant, 10, , , ', true);
-  assert.equal(appended.addedCount, 2);
-  assert.equal(appended.totalCount, 4);
+  // Same expiry (2d) and same unit price ($4.75) -> merges Stock Qty (10 + 5 = 15) into single row
+  const mergedSame = mergeInventoryRows(existing, 'Chocolate Croissant, 5, 3, 2, 4.75', true);
+  assert.equal(mergedSame.totalCount, 2);
+  assert.equal(mergedSame.rows[0].name, 'Chocolate Croissant');
+  assert.equal(mergedSame.rows[0].stock, 15);
 
-  const deduped = mergeInventoryRows(appended.mergedText, 'Almond Croissant, 10, , , ', true);
-  assert.equal(deduped.addedCount, 0);
-  assert.equal(deduped.totalCount, 4);
+  // Differing expiry (3d vs 2d) -> distinctly labeled Batch A (2d exp) and Batch B (3d exp)
+  const splitBatches = mergeInventoryRows(existing, 'Chocolate Croissant, 10, 4, 3, 4.50', true);
+  assert.equal(splitBatches.totalCount, 3);
+  assert.equal(splitBatches.rows[0].name, 'Chocolate Croissant (Batch A • 2d exp)');
+  assert.equal(splitBatches.rows[1].name, 'Chocolate Croissant (Batch B • 3d exp)');
 
-  const distinctQty = mergeInventoryRows(appended.mergedText, 'Almond Croissant, 24, 6, 1, 4.75', true);
-  assert.equal(distinctQty.addedCount, 1);
-  assert.equal(distinctQty.totalCount, 5);
-
+  // Replace mode overwrites cleanly
   const replaced = mergeInventoryRows(existing, 'Fresh Baguettes, 15, 5, 1, 3.50', false);
   assert.equal(replaced.totalCount, 1);
   assert.doesNotMatch(replaced.mergedText, /Organic Whole Milk/);
 });
 
-test('analyzeInventory computes Capital at Risk, flash prices, stockout risks, and rejects negative values', () => {
+test('analyzeInventory enforces mutual-exclusion rule so clearance SKUs never trigger contradictory reorder alerts', () => {
   const items = [
-    { name: 'Almond Croissant', stock: 20, dailyVelocity: 5, daysToExpiry: 1, price: 4.5 }, // 90 at risk (expiring, 50% off -> $2.25)
-    { name: 'Sourdough Loaf', stock: 10, dailyVelocity: 2, daysToExpiry: 2, price: 4.5 },   // 45 at risk (expiring, 40% off -> $2.70)
-    { name: 'Truffle Oil', stock: 25, dailyVelocity: 0.2, daysToExpiry: null, price: 20 },  // 500 at risk (dead stock, 20% off -> $16.00)
-    { name: 'Brioche Roll', stock: 6, dailyVelocity: 6, daysToExpiry: 3, price: 4.0 },      // 24 stockout only (NOT in capitalAtRisk)
-    { name: 'Sparkling Water', stock: 12, dailyVelocity: 3, daysToExpiry: 30, price: 2.0 }, // healthy (NOT in capitalAtRisk)
+    // Batch A has 12 units expiring in 1d (4/day -> 3d cover -> EXPIRING_SOON)
+    { name: 'Chocolate Croissant', stock: 12, dailyVelocity: 4, daysToExpiry: 1, price: 4.5 },
+    // Batch B has only 2 units with 5d expiry (0.5d cover on its own, BUT SKU family has 14 units total AND Batch A is on clearance!)
+    { name: 'Chocolate Croissant', stock: 2, dailyVelocity: 4, daysToExpiry: 5, price: 4.75 },
+    // Separate staple SKU genuinely running out (4 units / 8/day = 0.5d cover) -> SHOULD flag STOCKOUT_RISK
+    { name: 'Cinnamon Brioche Rolls', stock: 4, dailyVelocity: 8, daysToExpiry: 4, price: 4.0 },
+  ];
+
+  const result = analyzeInventory(items);
+  assert.equal(result.expiringSoon.length, 1);
+  assert.equal(result.expiringSoon[0].name, 'Chocolate Croissant (Batch A • 1d exp)');
+  // Contradictory reorder alert for Chocolate Croissant MUST be suppressed!
+  assert.equal(result.stockoutRisks.length, 1);
+  assert.equal(result.stockoutRisks[0].name, 'Cinnamon Brioche Rolls');
+  assert.ok(result.stockoutRisks.every((r) => !r.name.includes('Chocolate Croissant')));
+});
+
+test('analyzeInventory computes velocity-adjusted Expected Waste Risk, Expiring Retail Value, and Projected Revenue Recovered', () => {
+  const items = [
+    // Almond Croissant: stock 20, vel 5, exp 1, price $4.50
+    //   Expected Natural Sales = min(20, 5*1) = 5 -> Unsold Waste Units = 15 (75% waste -> 50% OFF -> $2.25 flash)
+    //   Expected Waste Risk = 15 * 4.50 = $67.50 | Expiring Retail Value = 20 * 4.50 = $90.00 | Recovered = 15 * 2.25 = $33.75
+    { name: 'Almond Croissant', stock: 20, dailyVelocity: 5, daysToExpiry: 1, price: 4.5 },
+    // Sourdough Loaf: stock 10, vel 2, exp 2, price $4.50
+    //   Expected Natural Sales = min(10, 2*2) = 4 -> Unsold Waste Units = 6 (60% waste -> 40% OFF -> $2.70 flash)
+    //   Expected Waste Risk = 6 * 4.50 = $27.00 | Expiring Retail Value = 10 * 4.50 = $45.00 | Recovered = 6 * 2.70 = $16.20
+    { name: 'Sourdough Loaf', stock: 10, dailyVelocity: 2, daysToExpiry: 2, price: 4.5 },
+    // Truffle Oil: dead stock 25 * $20 = $500 (adds to capitalAtRisk, not expiringRetailValue)
+    { name: 'Truffle Oil', stock: 25, dailyVelocity: 0.2, daysToExpiry: null, price: 20 },
+    // Brioche Roll: stockout only (not in capitalAtRisk or waste risk)
+    { name: 'Brioche Roll', stock: 6, dailyVelocity: 6, daysToExpiry: 3, price: 4.0 },
+    // Sparkling Water: healthy
+    { name: 'Sparkling Water', stock: 12, dailyVelocity: 3, daysToExpiry: 30, price: 2.0 },
   ];
 
   const result = analyzeInventory(items);
@@ -118,10 +150,16 @@ test('analyzeInventory computes Capital at Risk, flash prices, stockout risks, a
   assert.equal(result.summary.deadStockCount, 1);
   assert.equal(result.summary.stockoutCount, 1);
   assert.equal(result.summary.healthyCount, 1);
-  assert.equal(result.summary.capitalAtRisk, 635); // 90 + 45 + 500
+  assert.equal(result.summary.expiringRetailValue, 135);        // 90 + 45
+  assert.equal(result.summary.capitalAtRisk, 635);              // 90 + 45 + 500
+  assert.equal(result.summary.expectedWasteRisk, 94.5);         // 67.50 + 27.00
+  assert.equal(result.summary.projectedRevenueRecovered, 49.95);// 33.75 + 16.20
+  assert.equal(result.summary.totalUnsoldWasteUnits, 21);       // 15 + 6
   assert.equal(computeFlashPrice(4.5, 40), 2.7);
-  assert.equal(result.expiringSoon[0].flashPrice, 2.25);
-  assert.equal(result.expiringSoon[1].flashPrice, 2.7);
+  assert.equal(result.expiringSoon[0].expectedNaturalSales, 5);
+  assert.equal(result.expiringSoon[0].expectedUnsoldWasteUnits, 15);
+  assert.equal(result.expiringSoon[0].expectedWasteRisk, 67.5);
+  assert.equal(result.expiringSoon[0].projectedRevenueRecovered, 33.75);
   assert.ok(result.bundleIdea);
   assert.equal(result.bundleIdea.anchorItem, 'Brioche Roll');
   assert.equal(result.bundleIdea.promoItem, 'Almond Croissant');
@@ -132,23 +170,30 @@ test('analyzeInventory computes Capital at Risk, flash prices, stockout risks, a
   );
 });
 
-test('Accept AI Estimate state transitions convert AI Estimate rows to Verified cleanly', () => {
+test('Cell-level AI provenance flags and promo guardrail clear cleanly on Accept AI Estimate', () => {
   const state = createEstimateState();
-  markRowEstimated(state, 'almond croissant|10', ['dailyVelocity', 'daysToExpiry', 'price']);
-  markRowEstimated(state, 'chocolate croissant|10', ['dailyVelocity', 'daysToExpiry', 'price']);
+  const keyA = 'almond croissant|10|3';
+  const keyB = 'chocolate croissant|10|3';
+  markRowEstimated(state, keyA, ['dailyVelocity', 'daysToExpiry', 'price']);
+  markRowEstimated(state, keyB, ['dailyVelocity', 'daysToExpiry', 'price']);
 
-  assert.equal(getRowEstimateStatus(state, 'almond croissant|10'), 'ai-estimate');
-  assert.equal(getRowEstimateStatus(state, 'chocolate croissant|10'), 'ai-estimate');
-  assert.equal(getRowEstimateStatus(state, 'sourdough|6'), 'none');
+  assert.equal(hasUnverifiedEstimates(state), true);
+  // Stock was explicitly read from handwritten photo; dailyVelocity/daysToExpiry/price are AI-estimated
+  assert.equal(getCellProvenance(state, keyA, 'stock'), 'explicit');
+  assert.equal(getCellProvenance(state, keyA, 'dailyVelocity'), 'ai-estimated');
+  assert.equal(getCellProvenance(state, keyA, 'daysToExpiry'), 'ai-estimated');
+  assert.equal(getCellProvenance(state, keyA, 'price'), 'ai-estimated');
+  assert.equal(getRowEstimateStatus(state, keyA), 'ai-estimate');
 
-  assert.equal(acceptRowEstimate(state, 'almond croissant|10'), true);
-  assert.equal(getRowEstimateStatus(state, 'almond croissant|10'), 'verified');
-  assert.equal(getRowEstimateStatus(state, 'chocolate croissant|10'), 'ai-estimate');
+  assert.equal(acceptRowEstimate(state, keyA), true);
+  assert.equal(getRowEstimateStatus(state, keyA), 'verified');
+  assert.equal(getCellProvenance(state, keyA, 'price'), 'verified');
+  assert.equal(hasUnverifiedEstimates(state), true); // keyB still unverified
 
   const acceptedRemaining = acceptAllEstimates(state);
   assert.equal(acceptedRemaining, 1);
-  assert.equal(getRowEstimateStatus(state, 'chocolate croissant|10'), 'verified');
-  assert.equal(state.estimated.size, 0);
+  assert.equal(getRowEstimateStatus(state, keyB), 'verified');
+  assert.equal(hasUnverifiedEstimates(state), false); // Guardrail cleared!
 });
 
 test('buildDeterministicCampaign produces warm copy, flash deal cards, lowercase audience, and hides empty reorder alerts', () => {

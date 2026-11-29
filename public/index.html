@@ -252,9 +252,30 @@
             <span class="kpi-label">Stockout Risks</span>
             <strong id="kpi-stockout" class="kpi-value">0</strong>
           </div>
-          <div class="kpi-card kpi-neutral">
-            <span class="kpi-label">Capital at Risk</span>
-            <strong id="kpi-capital" class="kpi-value">$0.00</strong>
+          <div
+            class="kpi-card kpi-neutral"
+            title="Expected Unsold Units = max(0, Stock - min(Stock, Daily Sales x Days to Expiry)); Expected Waste Risk = Unsold Units x Unit Price"
+          >
+            <span class="kpi-label">Expected Waste Risk</span>
+            <strong id="kpi-waste-risk" class="kpi-value">$0.00</strong>
+            <span class="kpi-subtext">
+              Expiring Retail: <strong id="kpi-expiring-value">$0.00</strong> • Capital at Risk: <strong id="kpi-capital">$0.00</strong>
+            </span>
+          </div>
+          <div
+            class="kpi-card kpi-recovery"
+            title="Projected Revenue Recovered = Expected Unsold Waste Units x Flash Sale Price"
+          >
+            <div class="kpi-recovery-main">
+              <div>
+                <span class="kpi-label">Projected Revenue Recovered</span>
+                <strong id="kpi-recovered" class="kpi-value">$0.00</strong>
+              </div>
+              <p id="kpi-recovered-summary" class="kpi-recovery-summary">Recover $0.00 of $0.00 expected waste risk</p>
+            </div>
+            <p class="kpi-formula-note">
+              Velocity-adjusted math: <code>Unsold Units = max(0, Stock − min(Stock, Daily Sales × Expiry))</code> • <code>Recovered = Unsold Units × Flash Price</code>
+            </p>
           </div>
         </div>
 
@@ -305,6 +326,10 @@
               </select>
             </div>
           </div>
+          <div id="whatsapp-guardrail-banner" class="promo-guardrail-banner" role="alert" hidden>
+            <span>⚠️ Contains unverified AI estimates — review or click '✓ Accept All AI Estimates' before publishing</span>
+            <button type="button" class="btn btn-verify btn-sm guardrail-accept-all-btn">✓ Accept All AI Estimates</button>
+          </div>
           <label for="whatsapp-output" class="sr-only">Generated WhatsApp broadcast message</label>
           <textarea id="whatsapp-output" rows="9" readonly aria-label="Generated WhatsApp broadcast message"></textarea>
           <pre id="report-whatsapp-print" class="report-whatsapp-print"></pre>
@@ -320,6 +345,10 @@
           <div class="card-header-flex">
             <h3 id="poster-heading">4. In-Store Counter Flash Display</h3>
             <button type="button" id="print-poster-btn" class="btn btn-secondary" aria-label="Print in-store counter flash display sign">Print Counter Sign</button>
+          </div>
+          <div id="poster-guardrail-banner" class="promo-guardrail-banner" role="alert" hidden>
+            <span>⚠️ Contains unverified AI estimates — review or click '✓ Accept All AI Estimates' before publishing</span>
+            <button type="button" class="btn btn-verify btn-sm guardrail-accept-all-btn">✓ Accept All AI Estimates</button>
           </div>
           <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign" aria-live="polite">
             <div class="poster-top-bar">

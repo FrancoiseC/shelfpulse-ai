@@ -74,6 +74,8 @@ const posterQrContainer = document.getElementById('poster-qr-container');
 const posterDealsGrid = document.getElementById('poster-deals-grid');
 const alertsEstimateBar = document.getElementById('alerts-estimate-bar');
 const acceptAllEstimatesBtn = document.getElementById('accept-all-estimates-btn');
+const whatsappGuardrailBanner = document.getElementById('whatsapp-guardrail-banner');
+const posterGuardrailBanner = document.getElementById('poster-guardrail-banner');
 const fileInput = document.getElementById('stock-file-input');
 const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
 const uploadLoadingEl = document.getElementById('upload-loading');
@@ -81,9 +83,12 @@ const uploadLoadingText = document.getElementById('upload-loading-text');
 
 const estimateState = Parser.createEstimateState();
 let lastAnalysis = null;
+let lastCampaign = null;
 
-function makeRowKey(name, stock) {
-  return `${String(name || '').trim().toLowerCase()}|${String(stock ?? '').trim()}`;
+function makeRowKey(name, stock, expiry = '') {
+  const base = Parser.getBaseSkuName(name).toLowerCase();
+  const expNorm = expiry === null || expiry === undefined ? '' : String(expiry).trim().toLowerCase();
+  return `${base}|${String(stock ?? '').trim()}|${expNorm}`;
 }
 
 function setStatusMessage(message, isError = false) {
@@ -237,6 +242,18 @@ function openFieldEditor() {
   toggleGridBtn.setAttribute('aria-expanded', 'true');
 }
 
+function syncPromoGuardrails() {
+  const hasUnverified = Parser.hasUnverifiedEstimates(estimateState);
+  if (alertsEstimateBar) alertsEstimateBar.hidden = !hasUnverified;
+  if (whatsappGuardrailBanner) whatsappGuardrailBanner.hidden = !hasUnverified;
+  if (posterGuardrailBanner) posterGuardrailBanner.hidden = !hasUnverified;
+
+  const waEl = document.getElementById('whatsapp-output');
+  const posterEl = document.getElementById('printable-poster');
+  if (waEl) waEl.classList.toggle('promo-unverified', hasUnverified);
+  if (posterEl) posterEl.classList.toggle('promo-unverified', hasUnverified);
+}
+
 function refreshEstimateUI() {
   if (structuredTbody) {
     for (const tr of Array.from(structuredTbody.querySelectorAll('tr'))) {
@@ -246,9 +263,10 @@ function refreshEstimateUI() {
   if (lastAnalysis) {
     renderAlertsTable(lastAnalysis);
   }
-  if (alertsEstimateBar) {
-    alertsEstimateBar.hidden = estimateState.estimated.size === 0;
+  if (lastCampaign) {
+    renderPosterDeals(lastCampaign.posterDeals);
   }
+  syncPromoGuardrails();
 }
 
 function acceptSingleEstimate(rowKey) {
@@ -258,12 +276,20 @@ function acceptSingleEstimate(rowKey) {
   }
 }
 
+function handleAcceptAllEstimates() {
+  const count = Parser.acceptAllEstimates(estimateState);
+  if (count > 0) {
+    refreshEstimateUI();
+    setConfidenceBadge(`✓ All ${count} AI estimate${count === 1 ? '' : 's'} verified`, 'high');
+    setStatusMessage(`Verified all ${count} AI-estimated row${count === 1 ? '' : 's'}. Promo guardrail cleared.`, false);
+  }
+}
+
 function updateRowVisualState(tr) {
   const inputs = Array.from(tr.querySelectorAll('input'));
   const vals = inputs.map((inp) => inp.value.trim());
   const missingFields = evaluateRowValues(vals);
-  const rowKey = makeRowKey(vals[0], vals[1]);
-  const estSet = estimateState.estimated.get(rowKey) || new Set();
+  const rowKey = makeRowKey(vals[0], vals[1], vals[3]);
   const estStatus = Parser.getRowEstimateStatus(estimateState, rowKey);
 
   const fieldKeys = ['name', 'stock', 'dailyVelocity', 'daysToExpiry', 'price'];
@@ -271,13 +297,19 @@ function updateRowVisualState(tr) {
   inputs.forEach((inp, idx) => {
     const fieldKey = fieldKeys[idx];
     const isMissing = missingFields.includes(fieldKey);
-    const isEstimated = !isMissing && estSet.has(fieldKey);
+    const provenance = Parser.getCellProvenance(estimateState, rowKey, fieldKey);
+    const isEstimated = !isMissing && provenance === 'ai-estimated';
     if (isEstimated) estCount++;
 
     inp.classList.toggle('cell-missing', isMissing);
     inp.classList.toggle('cell-estimated', isEstimated);
     inp.placeholder = isMissing ? 'Needs Input' : '';
-    inp.title = isEstimated ? 'AI Estimate — edit or click Accept AI Estimate to verify' : '';
+    inp.title = isEstimated ? 'Inferred from category default — verify before publishing' : '';
+
+    const microBadge = inp.parentElement ? inp.parentElement.querySelector('.ai-est-micro') : null;
+    if (microBadge) {
+      microBadge.hidden = !isEstimated;
+    }
   });
 
   const statusCell = tr.querySelector('.row-status-cell');
@@ -331,15 +363,18 @@ function appendGridRow(vals = ['', '', '', '', '']) {
 
   vals.forEach((val, idx) => {
     const td = document.createElement('td');
+    const wrap = document.createElement('div');
+    wrap.className = 'field-cell-wrap';
+
     const inp = document.createElement('input');
     inp.type = 'text';
     inp.value = val;
     inp.setAttribute('aria-label', labels[idx]);
-    inp.style.width = idx === 0 ? '130px' : '64px';
+    inp.style.width = idx === 0 ? '145px' : '64px';
     inp.style.padding = '0.3rem 0.4rem';
     inp.addEventListener('input', () => {
       const inputs = tr.querySelectorAll('input');
-      const key = makeRowKey(inputs[0].value, inputs[1].value);
+      const key = makeRowKey(inputs[0].value, inputs[1].value, inputs[3].value);
       const estSet = estimateState.estimated.get(key);
       if (estSet) {
         estSet.delete(fieldKeys[idx]);
@@ -349,9 +384,16 @@ function appendGridRow(vals = ['', '', '', '', '']) {
         }
       }
       syncTextareaFromGrid();
-      if (alertsEstimateBar) alertsEstimateBar.hidden = estimateState.estimated.size === 0;
+      syncPromoGuardrails();
     });
-    td.appendChild(inp);
+
+    const micro = document.createElement('span');
+    micro.className = 'ai-est-micro';
+    micro.textContent = 'AI Est.';
+    micro.hidden = true;
+
+    wrap.append(inp, micro);
+    td.appendChild(wrap);
     tr.appendChild(td);
   });
 
@@ -457,6 +499,7 @@ function resetStoreToBlank(showDropzone = true) {
   estimateState.estimated.clear();
   estimateState.verified.clear();
   lastAnalysis = null;
+  lastCampaign = null;
 
   shopNameInput.value = '';
   if (shopAudienceInput) shopAudienceInput.value = '';
@@ -467,12 +510,20 @@ function resetStoreToBlank(showDropzone = true) {
   if (newStoreDropzone) {
     newStoreDropzone.hidden = !showDropzone;
   }
-  if (alertsEstimateBar) alertsEstimateBar.hidden = true;
+  syncPromoGuardrails();
 
   document.getElementById('kpi-expiring').textContent = '0';
   document.getElementById('kpi-dead').textContent = '0';
   document.getElementById('kpi-stockout').textContent = '0';
   document.getElementById('kpi-capital').textContent = '$0.00';
+  const wasteRiskEl = document.getElementById('kpi-waste-risk');
+  if (wasteRiskEl) wasteRiskEl.textContent = '$0.00';
+  const expValEl = document.getElementById('kpi-expiring-value');
+  if (expValEl) expValEl.textContent = '$0.00';
+  const recEl = document.getElementById('kpi-recovered');
+  if (recEl) recEl.textContent = '$0.00';
+  const recSummaryEl = document.getElementById('kpi-recovered-summary');
+  if (recSummaryEl) recSummaryEl.textContent = 'Recover $0.00 of $0.00 expected waste risk';
 
   const bundleEl = document.getElementById('bundle-callout');
   if (bundleEl) {
@@ -559,15 +610,12 @@ if (resetStoreBtn) {
 }
 
 if (acceptAllEstimatesBtn) {
-  acceptAllEstimatesBtn.addEventListener('click', () => {
-    const count = Parser.acceptAllEstimates(estimateState);
-    if (count > 0) {
-      refreshEstimateUI();
-      setConfidenceBadge(`✓ All ${count} AI estimate${count === 1 ? '' : 's'} verified`, 'high');
-      setStatusMessage(`Verified all ${count} AI-estimated row${count === 1 ? '' : 's'}.`, false);
-    }
-  });
+  acceptAllEstimatesBtn.addEventListener('click', handleAcceptAllEstimates);
 }
+
+document.querySelectorAll('.guardrail-accept-all-btn').forEach((btn) => {
+  btn.addEventListener('click', handleAcceptAllEstimates);
+});
 
 function renderAlertsTable(analysis) {
   const tbody = document.getElementById('alerts-tbody');
@@ -595,7 +643,8 @@ function renderAlertsTable(analysis) {
 
   for (const item of flaggedRows) {
     const tr = document.createElement('tr');
-    const rowKey = makeRowKey(item.name, item.stock);
+    const expStr = item.daysToExpiry === null ? 'NA' : String(item.daysToExpiry);
+    const rowKey = makeRowKey(item.name, item.stock, expStr);
     const estStatus = Parser.getRowEstimateStatus(estimateState, rowKey);
 
     const nameTd = document.createElement('td');
@@ -672,10 +721,24 @@ function renderPosterDeals(deals) {
     const nameEl = document.createElement('span');
     nameEl.className = 'poster-deal-name';
     nameEl.textContent = deal.name;
+
+    const tagsWrap = document.createElement('div');
+    tagsWrap.className = 'poster-deal-tags';
     const urgencyEl = document.createElement('span');
     urgencyEl.className = 'poster-deal-urgency';
     urgencyEl.textContent = deal.urgencyTag;
-    info.append(nameEl, urgencyEl);
+    tagsWrap.appendChild(urgencyEl);
+
+    const dealKeyPrefix = `${Parser.getBaseSkuName(deal.name).toLowerCase()}|${String(deal.stock)}|`;
+    const isDealUnverified = Array.from(estimateState.estimated.keys()).some((k) => k.startsWith(dealKeyPrefix));
+    if (isDealUnverified) {
+      const unvEl = document.createElement('span');
+      unvEl.className = 'poster-deal-unverified';
+      unvEl.textContent = 'Unverified AI Est.';
+      tagsWrap.appendChild(unvEl);
+    }
+
+    info.append(nameEl, tagsWrap);
 
     const pricing = document.createElement('div');
     pricing.className = 'poster-deal-pricing';
@@ -780,11 +843,23 @@ async function handleAnalyze(event) {
     });
 
     lastAnalysis = analysis;
+    lastCampaign = campaign;
 
     document.getElementById('kpi-expiring').textContent = String(analysis.summary.expiringCount);
     document.getElementById('kpi-dead').textContent = String(analysis.summary.deadStockCount);
     document.getElementById('kpi-stockout').textContent = String(analysis.summary.stockoutCount);
     document.getElementById('kpi-capital').textContent = `$${analysis.summary.capitalAtRisk.toFixed(2)}`;
+
+    const wasteRiskEl = document.getElementById('kpi-waste-risk');
+    if (wasteRiskEl) wasteRiskEl.textContent = `$${analysis.summary.expectedWasteRisk.toFixed(2)}`;
+    const expValEl = document.getElementById('kpi-expiring-value');
+    if (expValEl) expValEl.textContent = `$${analysis.summary.expiringRetailValue.toFixed(2)}`;
+    const recEl = document.getElementById('kpi-recovered');
+    if (recEl) recEl.textContent = `$${analysis.summary.projectedRevenueRecovered.toFixed(2)}`;
+    const recSummaryEl = document.getElementById('kpi-recovered-summary');
+    if (recSummaryEl) {
+      recSummaryEl.textContent = `Recover $${analysis.summary.projectedRevenueRecovered.toFixed(2)} of $${analysis.summary.expectedWasteRisk.toFixed(2)} expected waste risk (${analysis.summary.totalUnsoldWasteUnits} unsold units)`;
+    }
 
     const bundleEl = document.getElementById('bundle-callout');
     if (analysis.bundleIdea) {
@@ -821,6 +896,7 @@ async function handleAnalyze(event) {
     document.getElementById('poster-cta').textContent = campaign.posterCallToAction;
     renderPosterQrCode(buildReserveQrUrl(activeShopName, analysis));
     syncReportMetadata(campaign.whatsappMessage);
+    syncPromoGuardrails();
 
     setStatusMessage('Campaign ready! Share on WhatsApp, print your daily report, or print your counter sign.', false);
   } catch (err) {
@@ -942,13 +1018,33 @@ async function processUploadedFile(file, { startNewBusiness = false } = {}) {
     if (Array.isArray(data.rows)) {
       for (const row of data.rows) {
         if (Array.isArray(row.estimatedFields) && row.estimatedFields.length > 0) {
-          Parser.markRowEstimated(estimateState, makeRowKey(row.name, row.stock), row.estimatedFields);
+          const expStr = row.isNonPerishable ? 'NA' : row.daysToExpiry !== null && row.daysToExpiry !== undefined ? String(row.daysToExpiry) : '';
+          Parser.markRowEstimated(estimateState, makeRowKey(row.name, row.stock, expStr), row.estimatedFields);
         }
       }
     }
 
     const merged = Parser.mergeInventoryRows(rawInput.value, data.extractedText, shouldAppend);
     rawInput.value = merged.mergedText;
+    // Re-sync estimate keys if merging changed stock quantity on an existing matching batch
+    if (Array.isArray(merged.rows)) {
+      for (const mRow of merged.rows) {
+        const expStr = mRow.isNonPerishable ? 'NA' : mRow.daysToExpiry !== null && mRow.daysToExpiry !== undefined ? String(mRow.daysToExpiry) : '';
+        const newKey = makeRowKey(mRow.name, mRow.stock, expStr);
+        if (!estimateState.estimated.has(newKey) && Array.isArray(data.rows)) {
+          const matchingData = data.rows.find(
+            (r) =>
+              Parser.getBaseSkuName(r.name).toLowerCase() === Parser.getBaseSkuName(mRow.name).toLowerCase() &&
+              (r.isNonPerishable ? 'NA' : String(r.daysToExpiry ?? '')) === expStr &&
+              Array.isArray(r.estimatedFields) &&
+              r.estimatedFields.length > 0
+          );
+          if (matchingData) {
+            Parser.markRowEstimated(estimateState, newKey, matchingData.estimatedFields);
+          }
+        }
+      }
+    }
     const check = updateParserPreview();
     const verb = shouldAppend
       ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
@@ -1095,7 +1191,7 @@ if (autoFillRunBtn) {
           filledFields.push('price');
         }
         if (filledFields.length > 0) {
-          Parser.markRowEstimated(estimateState, makeRowKey(inputs[0].value, inputs[1].value), filledFields);
+          Parser.markRowEstimated(estimateState, makeRowKey(inputs[0].value, inputs[1].value, inputs[3].value), filledFields);
         }
       }
       syncTextareaFromGrid();

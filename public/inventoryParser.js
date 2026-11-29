@@ -38,6 +38,12 @@
       .slice(0, maxLen);
   }
 
+  function getBaseSkuName(name) {
+    return sanitizeText(String(name || ''), 80)
+      .replace(/\s*\(Batch\s+[A-Z](?:\s*•[^)]*)?\)\s*$/i, '')
+      .trim();
+  }
+
   function normalizeItemName(rawName) {
     let cleaned = sanitizeText(rawName, 80).replace(/\s+/g, ' ');
     if (!cleaned) return '';
@@ -59,7 +65,9 @@
       cleaned = cleaned.replace(/(^|[\s\-/(])([a-z])/g, (_m, sep, ch) => `${sep}${ch.toUpperCase()}`);
     }
 
-    return cleaned.replace(/\b(\d+)l\b/g, '$1L');
+    return cleaned
+      .replace(/\b(\d+)l\b/g, '$1L')
+      .replace(/\(\s*Batch\s+([A-Z])\s*•\s*(\d+)D\s+Exp\s*\)/gi, '(Batch $1 • $2d exp)');
   }
 
   function parseOptionalNumber(rawVal, stripCurrency = false) {
@@ -146,6 +154,7 @@
 
       rows.push({
         name,
+        baseSku: getBaseSkuName(name),
         stock,
         dailyVelocity,
         daysToExpiry: expiryParsed.value,
@@ -156,6 +165,100 @@
     }
 
     return rows;
+  }
+
+  /**
+   * Batch-aware SKU deduplication:
+   * - Same base SKU + same Expiry + same Unit Price -> consolidates Stock Qty into one row.
+   * - Same base SKU + differing Expiry or Unit Price -> labels distinct batches
+   *   e.g. "Chocolate Croissant (Batch A • 2d exp)" and "Chocolate Croissant (Batch B • 3d exp)".
+   */
+  function consolidateBatches(rows) {
+    const groups = new Map();
+    const order = [];
+
+    for (const rawRow of rows) {
+      const baseDisplay = getBaseSkuName(rawRow.name);
+      const baseKey = baseDisplay.toLowerCase();
+      if (!groups.has(baseKey)) {
+        groups.set(baseKey, { baseDisplay, batches: [] });
+        order.push(baseKey);
+      }
+
+      const group = groups.get(baseKey);
+      const isNonPerishable = Boolean(rawRow.isNonPerishable) || (rawRow.daysToExpiry === null && !(rawRow.missingFields || []).includes('daysToExpiry'));
+      const expKey = isNonPerishable
+        ? 'NA'
+        : rawRow.daysToExpiry !== null && rawRow.daysToExpiry !== undefined
+          ? String(rawRow.daysToExpiry)
+          : 'MISSING';
+      const priceKey =
+        rawRow.price !== null && rawRow.price !== undefined ? Number(rawRow.price).toFixed(2) : 'MISSING';
+
+      const matchingBatch = group.batches.find(
+        (b) => b._expKey === expKey && b._priceKey === priceKey
+      );
+
+      if (matchingBatch) {
+        if (typeof rawRow.stock === 'number' && typeof matchingBatch.stock === 'number') {
+          matchingBatch.stock = Number((matchingBatch.stock + rawRow.stock).toFixed(2));
+        } else if (rawRow.stock !== null && matchingBatch.stock === null) {
+          matchingBatch.stock = rawRow.stock;
+        }
+        if (typeof rawRow.dailyVelocity === 'number' && typeof matchingBatch.dailyVelocity === 'number') {
+          matchingBatch.dailyVelocity = Math.max(matchingBatch.dailyVelocity, rawRow.dailyVelocity);
+        } else if (rawRow.dailyVelocity !== null && matchingBatch.dailyVelocity === null) {
+          matchingBatch.dailyVelocity = rawRow.dailyVelocity;
+        }
+        if (Array.isArray(rawRow.estimatedFields) && rawRow.estimatedFields.length > 0) {
+          matchingBatch.estimatedFields = Array.from(
+            new Set([...(matchingBatch.estimatedFields || []), ...rawRow.estimatedFields])
+          );
+        }
+      } else {
+        group.batches.push({
+          ...rawRow,
+          name: baseDisplay,
+          baseSku: baseDisplay,
+          isNonPerishable,
+          missingFields: [...(rawRow.missingFields || [])],
+          estimatedFields: [...(rawRow.estimatedFields || [])],
+          _expKey: expKey,
+          _priceKey: priceKey,
+        });
+      }
+    }
+
+    const result = [];
+    for (const baseKey of order) {
+      const { baseDisplay, batches } = groups.get(baseKey);
+      if (batches.length === 1) {
+        const single = { ...batches[0], name: baseDisplay, baseSku: baseDisplay, batchLabel: null };
+        delete single._expKey;
+        delete single._priceKey;
+        result.push(single);
+      } else {
+        batches.forEach((batch, idx) => {
+          const letter = String.fromCharCode(65 + (idx % 26));
+          const expTag = batch.isNonPerishable
+            ? 'NA'
+            : batch.daysToExpiry !== null && batch.daysToExpiry !== undefined
+              ? `${batch.daysToExpiry}d exp`
+              : 'TBD';
+          const labeled = {
+            ...batch,
+            name: `${baseDisplay} (Batch ${letter} • ${expTag})`,
+            baseSku: baseDisplay,
+            batchLabel: `Batch ${letter}`,
+          };
+          delete labeled._expKey;
+          delete labeled._priceKey;
+          result.push(labeled);
+        });
+      }
+    }
+
+    return result;
   }
 
   function formatRowsToCsv(rows) {
@@ -177,37 +280,28 @@
   function mergeInventoryRows(existingRaw, incomingRaw, shouldAppend = true) {
     const incomingRows = parseInventoryRows(incomingRaw);
     if (!shouldAppend) {
+      const consolidated = consolidateBatches(incomingRows);
       return {
-        rows: incomingRows,
-        mergedText: incomingRows.length > 0 ? formatRowsToCsv(incomingRows) : String(incomingRaw || '').trim(),
-        addedCount: incomingRows.length,
-        totalCount: incomingRows.length,
+        rows: consolidated,
+        mergedText: consolidated.length > 0 ? formatRowsToCsv(consolidated) : String(incomingRaw || '').trim(),
+        addedCount: consolidated.length,
+        mergedCount: incomingRows.length - consolidated.length,
+        totalCount: consolidated.length,
       };
     }
 
     const existingRows = parseInventoryRows(existingRaw);
-    const merged = [...existingRows];
-    let addedCount = 0;
-
-    for (const inc of incomingRows) {
-      const incName = inc.name.toLowerCase();
-      const isExactDuplicate = merged.some(
-        (ex) =>
-          ex.name.toLowerCase() === incName &&
-          ex.stock === inc.stock &&
-          ex.price === inc.price
-      );
-      if (!isExactDuplicate) {
-        merged.push(inc);
-        addedCount++;
-      }
-    }
+    const combined = [...existingRows, ...incomingRows];
+    const consolidated = consolidateBatches(combined);
+    const netAdded = Math.max(0, consolidated.length - existingRows.length);
+    const mergedCount = Math.max(0, incomingRows.length - netAdded);
 
     return {
-      rows: merged,
-      mergedText: formatRowsToCsv(merged),
-      addedCount,
-      totalCount: merged.length,
+      rows: consolidated,
+      mergedText: formatRowsToCsv(consolidated),
+      addedCount: netAdded,
+      mergedCount,
+      totalCount: consolidated.length,
     };
   }
 
@@ -218,19 +312,18 @@
   }
 
   /**
-   * Pure deterministic inventory triage (shared by Node backend & browser at $0 API cost).
+   * Pure deterministic, batch-aware, velocity-adjusted inventory triage ($0 API cost).
+   * - Consolidates/labels duplicate SKU batches.
+   * - Computes Expected Natural Sales, Expected Unsold Waste Units, Expected Waste Risk ($),
+   *   Expiring Retail Value ($), and Projected Revenue Recovered ($).
+   * - Enforces Mutual-Exclusion Rule: never triggers Stockout Reorder for any SKU family
+   *   that currently has an active Expiring Soon or Dead Stock clearance alert, and evaluates
+   *   total on-hand stock across all batches before flagging a stockout.
    */
   function analyzeInventory(items) {
     if (!Array.isArray(items) || items.length === 0) {
       throw new Error('At least one valid inventory item is required.');
     }
-
-    const expiringSoon = [];
-    const deadStock = [];
-    const stockoutRisks = [];
-    const healthy = [];
-
-    let capitalAtRisk = 0;
 
     for (const item of items) {
       if (
@@ -243,67 +336,144 @@
       ) {
         throw new Error('Inventory numeric values (stock, dailyVelocity, price) must be non-negative numbers.');
       }
+    }
 
+    const normalizedItems = consolidateBatches(
+      items.map((item) => ({
+        ...item,
+        isNonPerishable: item.daysToExpiry === null,
+        missingFields: [],
+      }))
+    );
+
+    const expiringSoon = [];
+    const deadStock = [];
+    const stockoutRisks = [];
+    const healthy = [];
+
+    let capitalAtRisk = 0;
+    let expiringRetailValue = 0;
+    let expectedWasteRisk = 0;
+    let projectedRevenueRecovered = 0;
+    let totalUnsoldWasteUnits = 0;
+
+    // Pass 1: Compute per-batch Expiring Soon & Dead Stock + accumulate SKU-family totals
+    const enrichedAll = [];
+    const clearanceBaseSkus = new Set();
+    const familyStats = new Map();
+
+    for (const item of normalizedItems) {
+      const baseKey = getBaseSkuName(item.name).toLowerCase();
       const daysOfCover = item.dailyVelocity > 0 ? Number((item.stock / item.dailyVelocity).toFixed(1)) : Infinity;
       const stockValue = Number((item.stock * item.price).toFixed(2));
 
+      const stats = familyStats.get(baseKey) || { totalStock: 0, maxVelocity: 0 };
+      stats.totalStock = Number((stats.totalStock + item.stock).toFixed(2));
+      stats.maxVelocity = Math.max(stats.maxVelocity, item.dailyVelocity);
+      familyStats.set(baseKey, stats);
+
       const enriched = {
         ...item,
+        daysToExpiry: item.isNonPerishable ? null : item.daysToExpiry,
         daysOfCover: Number.isFinite(daysOfCover) ? daysOfCover : 999,
         stockValue,
         flags: [],
         recommendedDiscountPct: 0,
         flashPrice: Number(item.price.toFixed(2)),
+        expectedNaturalSales: 0,
+        expectedUnsoldWasteUnits: 0,
+        expectedWasteRisk: 0,
+        projectedRevenueRecovered: 0,
       };
 
       // 1. Expiring Soon: stock exceeds remaining shelf life
       if (
-        item.daysToExpiry !== null &&
-        item.daysToExpiry >= 0 &&
-        daysOfCover > item.daysToExpiry
+        enriched.daysToExpiry !== null &&
+        enriched.daysToExpiry >= 0 &&
+        daysOfCover > enriched.daysToExpiry
       ) {
-        const expectedUnitsSold = item.dailyVelocity * item.daysToExpiry;
-        const projectedWasteUnits = Math.max(0, Number((item.stock - expectedUnitsSold).toFixed(1)));
-        const wasteRatio = item.stock > 0 ? projectedWasteUnits / item.stock : 0;
+        const expectedNaturalSales = Math.min(
+          enriched.stock,
+          Number((enriched.dailyVelocity * enriched.daysToExpiry).toFixed(2))
+        );
+        const expectedUnsoldWasteUnits = Math.max(
+          0,
+          Number((enriched.stock - expectedNaturalSales).toFixed(2))
+        );
+        const wasteRatio = enriched.stock > 0 ? expectedUnsoldWasteUnits / enriched.stock : 0;
 
         let urgencyDiscount = 25;
         let dealTierLabel = 'Fresh Saver';
-        if (wasteRatio > 0.7 || item.daysToExpiry <= 1) {
+        if (wasteRatio > 0.7 || enriched.daysToExpiry <= 1) {
           urgencyDiscount = 50;
           dealTierLabel = 'Clearance Flash Deal';
-        } else if (wasteRatio >= 0.4 || item.daysToExpiry <= 2) {
+        } else if (wasteRatio >= 0.4 || enriched.daysToExpiry <= 2) {
           urgencyDiscount = 40;
           dealTierLabel = 'Priority Clearance';
         }
 
+        const flashPrice = computeFlashPrice(enriched.price, urgencyDiscount);
+        const wasteRiskDollars = Number((expectedUnsoldWasteUnits * enriched.price).toFixed(2));
+        const recoveredDollars = Number((expectedUnsoldWasteUnits * flashPrice).toFixed(2));
+
         enriched.flags.push('EXPIRING_SOON');
-        enriched.projectedWasteUnits = projectedWasteUnits;
+        enriched.expectedNaturalSales = expectedNaturalSales;
+        enriched.expectedUnsoldWasteUnits = expectedUnsoldWasteUnits;
+        enriched.projectedWasteUnits = expectedUnsoldWasteUnits;
         enriched.wasteRatioPct = Math.round(wasteRatio * 100);
+        enriched.expectedWasteRisk = wasteRiskDollars;
+        enriched.projectedRevenueRecovered = recoveredDollars;
         enriched.dealTierLabel = dealTierLabel;
         enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, urgencyDiscount);
-        enriched.flashPrice = computeFlashPrice(item.price, enriched.recommendedDiscountPct);
+        enriched.flashPrice = flashPrice;
+
         expiringSoon.push(enriched);
+        clearanceBaseSkus.add(baseKey);
+        expiringRetailValue += stockValue;
         capitalAtRisk += stockValue;
+        expectedWasteRisk += wasteRiskDollars;
+        projectedRevenueRecovered += recoveredDollars;
+        totalUnsoldWasteUnits += expectedUnsoldWasteUnits;
       }
 
       // 2. Dead Stock: Over 25 days of cover with low movement (<= 0.4/day) and stock >= 10
-      if (item.stock >= 10 && (item.dailyVelocity <= 0.4 || daysOfCover >= 25)) {
+      if (enriched.stock >= 10 && (enriched.dailyVelocity <= 0.4 || daysOfCover >= 25)) {
         enriched.flags.push('DEAD_STOCK');
         if (!enriched.dealTierLabel) {
           enriched.dealTierLabel = daysOfCover > 60 ? 'Bundle Only / 20% OFF' : 'Slow-Mover Special';
         }
         enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, 20);
-        enriched.flashPrice = computeFlashPrice(item.price, enriched.recommendedDiscountPct);
+        enriched.flashPrice = computeFlashPrice(enriched.price, enriched.recommendedDiscountPct);
+        clearanceBaseSkus.add(baseKey);
         if (!expiringSoon.includes(enriched)) {
           deadStock.push(enriched);
           capitalAtRisk += stockValue;
         }
       }
 
-      // 3. Low-Cover Stockout Risk: actively selling items with <= 2.5 days of cover remaining
-      if (item.dailyVelocity > 0 && daysOfCover <= 2.5) {
+      enrichedAll.push({ enriched, baseKey });
+    }
+
+    // Pass 2: Mutual-Exclusion Stockout Risk Evaluation across total on-hand SKU-family stock
+    const flaggedStockoutFamilies = new Set();
+    for (const { enriched, baseKey } of enrichedAll) {
+      const stats = familyStats.get(baseKey);
+      const familyCover =
+        stats && stats.maxVelocity > 0
+          ? Number((stats.totalStock / stats.maxVelocity).toFixed(1))
+          : Infinity;
+
+      if (
+        !clearanceBaseSkus.has(baseKey) &&
+        !flaggedStockoutFamilies.has(baseKey) &&
+        enriched.dailyVelocity > 0 &&
+        familyCover <= 2.5
+      ) {
         enriched.flags.push('STOCKOUT_RISK');
+        enriched.familyTotalStock = stats.totalStock;
+        enriched.familyDaysOfCover = familyCover;
         stockoutRisks.push(enriched);
+        flaggedStockoutFamilies.add(baseKey);
       }
 
       if (enriched.flags.length === 0) {
@@ -324,12 +494,16 @@
 
     return {
       summary: {
-        totalSkus: items.length,
+        totalSkus: normalizedItems.length,
         expiringCount: expiringSoon.length,
         deadStockCount: deadStock.length,
         stockoutCount: stockoutRisks.length,
         healthyCount: healthy.length,
         capitalAtRisk: Number(capitalAtRisk.toFixed(2)),
+        expiringRetailValue: Number(expiringRetailValue.toFixed(2)),
+        expectedWasteRisk: Number(expectedWasteRisk.toFixed(2)),
+        projectedRevenueRecovered: Number(projectedRevenueRecovered.toFixed(2)),
+        totalUnsoldWasteUnits: Number(totalUnsoldWasteUnits.toFixed(1)),
       },
       expiringSoon,
       deadStock,
@@ -367,9 +541,6 @@
     return 'Limited Batch';
   }
 
-  /**
-   * Pure deterministic WhatsApp & Counter Flash Display campaign generator ($0 API cost).
-   */
   function buildDeterministicCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
     const safeShop = sanitizeText(shopName, 60) || 'Neighborhood Store';
     const safeType = sanitizeText(shopType, 40) || 'Local Shop';
@@ -428,6 +599,7 @@
 
     const posterDeals = targets.map((item) => ({
       name: item.name,
+      baseSku: item.baseSku || getBaseSkuName(item.name),
       originalPrice: Number(item.price.toFixed(2)),
       flashPrice: computeFlashPrice(item.price, item.recommendedDiscountPct),
       discountPct: item.recommendedDiscountPct,
@@ -456,7 +628,7 @@
   }
 
   /**
-   * Pure state-transition helpers for "Accept AI Estimate" verification workflow.
+   * Cell-level AI provenance & Human-in-the-Loop verification state helpers.
    */
   function createEstimateState() {
     return {
@@ -498,14 +670,32 @@
     return 'none';
   }
 
+  function getCellProvenance(state, rowKey, fieldKey) {
+    if (!state || !rowKey || !fieldKey) return 'explicit';
+    const fields = state.estimated.get(rowKey);
+    if (fields && fields.has(fieldKey)) return 'ai-estimated';
+    if (state.verified.has(rowKey)) return 'verified';
+    return 'explicit';
+  }
+
+  function hasUnverifiedEstimates(state) {
+    if (!state) return false;
+    for (const set of state.estimated.values()) {
+      if (set && set.size > 0) return true;
+    }
+    return false;
+  }
+
   return {
     MAX_ITEMS,
     MAX_RAW_LENGTH,
     sanitizeText,
+    getBaseSkuName,
     normalizeItemName,
     parseOptionalNumber,
     parseExpiryCell,
     parseInventoryRows,
+    consolidateBatches,
     formatRowsToCsv,
     mergeInventoryRows,
     computeFlashPrice,
@@ -520,5 +710,7 @@
     acceptRowEstimate,
     acceptAllEstimates,
     getRowEstimateStatus,
+    getCellProvenance,
+    hasUnverifiedEstimates,
   };
 });
