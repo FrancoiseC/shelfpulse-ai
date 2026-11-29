@@ -8,6 +8,25 @@
 
 ---
 
+## Chosen Vertical
+**Independent Neighborhood Retail & Perishable Inventory Operations** — built specifically for independent local bakeries, corner groceries, neighborhood pharmacies, and boutique shops that track daily stock on handwritten pads, PDF supplier sheets, or basic CSV exports without enterprise ERP systems.
+
+## Approach and Logic
+ShelfPulse AI separates probabilistic multimodal extraction from deterministic financial triage:
+1. **Multimodal Extraction with Cell-Level Provenance:** Uses `@google/genai` (`gemini-flash-latest`) to parse handwritten shelf notes, rotated photos, and compressed PDFs into structured SKU rows, flagging any inferred category defaults (`AI Est.`) until explicitly verified by the merchant.
+2. **Batch-Aware SKU Deduplication:** Consolidates identical `(Item Name, Expiry, Unit Price)` rows while preserving distinct expiry lots as `Batch A` / `Batch B`.
+3. **Mutual-Exclusion Reorder Guardrail:** Suppresses `Reorder immediately` stockout alerts whenever any batch of that SKU family is currently on Expiring Soon or Dead Stock clearance.
+
+## How the Solution Works
+1. **Ingest & Validate:** Merchants upload a photo, PDF, or CSV (or paste raw stock lines). `src/securityMiddleware.js` verifies binary magic-byte signatures (`JPEG`, `PNG`, `WebP`, `PDF`) before extraction, and a SHA-256 cache serves repeat uploads at `$0` API cost.
+2. **Financial Triage:** The shared UMD engine (`public/inventoryParser.js` / `src/inventoryEngine.js`) calculates velocity-adjusted `Expected Waste Risk` and `Projected Revenue Recovered`.
+3. **Instant Execution:** Generates localized WhatsApp neighborhood flash campaigns and a print-ready counter sign with a native zero-dependency ISO/IEC 18004 QR code (`public/qrCode.js`).
+
+## Assumptions Made
+- **Velocity Continuity:** Baseline daily unit sales (`Daily Sales`) remain steady across the remaining days to expiry unless flash-discounted.
+- **Flash Clearance Elasticity:** Tiered neighborhood discounts (40%–50% off) clear projected unsold perishable units before expiration.
+- **Zero-Downtime Offline Resilience:** If `GEMINI_API_KEY` is omitted or IP rate limits are reached, the deterministic parser and triage engine continue operating with zero service interruption.
+
 ## Problem Statement
 Independent neighborhood shops lose margin every week to three silent inventory leaks:
 1. **Perishable Expiry Waste** — fresh stock sitting on shelves longer than its remaining shelf life.
