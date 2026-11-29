@@ -95,22 +95,41 @@ function analyzeInventory(items) {
       recommendedDiscountPct: 0,
     };
 
-    // 1. Expiring Soon: stock exceeds remaining shelf life (won't sell through before expiry)
+    // 1. Expiring Soon: stock exceeds remaining shelf life
     if (
       item.daysToExpiry !== null &&
       item.daysToExpiry >= 0 &&
       daysOfCover > item.daysToExpiry
     ) {
-      const urgencyDiscount = item.daysToExpiry <= 2 ? 40 : item.daysToExpiry <= 5 ? 25 : 15;
+      const expectedUnitsSold = item.dailyVelocity * item.daysToExpiry;
+      const projectedWasteUnits = Math.max(0, Number((item.stock - expectedUnitsSold).toFixed(1)));
+      const wasteRatio = item.stock > 0 ? projectedWasteUnits / item.stock : 0;
+
+      let urgencyDiscount = 25;
+      let dealTierLabel = 'Fresh Saver';
+      if (wasteRatio > 0.7 || item.daysToExpiry <= 1) {
+        urgencyDiscount = 50;
+        dealTierLabel = 'Clearance Flash Deal';
+      } else if (wasteRatio >= 0.4 || item.daysToExpiry <= 2) {
+        urgencyDiscount = 40;
+        dealTierLabel = 'Priority Clearance';
+      }
+
       enriched.flags.push('EXPIRING_SOON');
+      enriched.projectedWasteUnits = projectedWasteUnits;
+      enriched.wasteRatioPct = Math.round(wasteRatio * 100);
+      enriched.dealTierLabel = dealTierLabel;
       enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, urgencyDiscount);
       expiringSoon.push(enriched);
       capitalAtRisk += stockValue;
     }
 
-    // 2. Dead Stock: Over 21 days of cover with low movement (< 0.5/day) and stock >= 10
+    // 2. Dead Stock: Over 25 days of cover with low movement (<= 0.4/day) and stock >= 10
     if (item.stock >= 10 && (item.dailyVelocity <= 0.4 || daysOfCover >= 25)) {
       enriched.flags.push('DEAD_STOCK');
+      if (!enriched.dealTierLabel) {
+        enriched.dealTierLabel = daysOfCover > 60 ? 'Bundle Only / 20% OFF' : 'Slow-Mover Special';
+      }
       enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, 20);
       if (!expiringSoon.includes(enriched)) {
         deadStock.push(enriched);

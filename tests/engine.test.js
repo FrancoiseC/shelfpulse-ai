@@ -1,7 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseRawInventory, analyzeInventory, sanitizeText } = require('../src/inventoryEngine');
-const { buildDeterministicCampaign, buildGeminiEndpoint } = require('../src/aiCampaignService');
+const {
+  buildDeterministicCampaign,
+  buildGeminiEndpoint,
+  extractInventoryFromFile,
+} = require('../src/aiCampaignService');
 const app = require('../server');
 
 test('sanitizeText strips control characters and enforces max length', () => {
@@ -50,19 +54,46 @@ test('analyzeInventory accurately identifies expiring, dead stock, stockout risk
   assert.equal(result.bundleIdea.promoItem, 'Almond Croissant');
 });
 
-test('buildDeterministicCampaign produces WhatsApp and poster copy', () => {
+test('buildDeterministicCampaign produces warm natural retail copy and supports tone toggles', () => {
   const analysis = analyzeInventory([
     { name: 'Berry Muffin', stock: 15, dailyVelocity: 2, daysToExpiry: 2, price: 4.0 },
+    { name: 'Almond Croissant', stock: 20, dailyVelocity: 5, daysToExpiry: 1, price: 4.5 },
+    { name: 'Brioche Loaf', stock: 18, dailyVelocity: 2, daysToExpiry: 4, price: 6.5 },
   ]);
-  const campaign = buildDeterministicCampaign({
+
+  const warm = buildDeterministicCampaign({
     shopName: 'Corner Bakery',
     shopType: 'Bakery',
     analysis,
+    tone: 'warm',
   });
+  assert.match(warm.whatsappMessage, /Corner Bakery/);
+  assert.match(warm.whatsappMessage, /expires tomorrow/);
+  assert.match(warm.whatsappMessage, /last day — baked fresh!/);
+  assert.match(warm.whatsappMessage, /only 4 days left/);
+  assert.doesNotMatch(warm.whatsappMessage, /fresh for \dd/);
+  assert.equal(analysis.expiringSoon[0].projectedWasteUnits, 11);
+  assert.equal(analysis.expiringSoon[0].wasteRatioPct, 73);
+  assert.equal(analysis.expiringSoon[0].dealTierLabel, 'Clearance Flash Deal');
+  assert.match(warm.posterHeadline, /50% OFF/);
 
-  assert.match(campaign.whatsappMessage, /Corner Bakery/);
-  assert.match(campaign.whatsappMessage, /Berry Muffin/);
-  assert.match(campaign.posterHeadline, /40% OFF/);
+  const urgent = buildDeterministicCampaign({
+    shopName: 'Corner Bakery',
+    shopType: 'Bakery',
+    analysis,
+    tone: 'urgent',
+  });
+  assert.equal(urgent.tone, 'urgent');
+  assert.match(urgent.whatsappMessage, /TODAY ONLY FLASH CLEARANCE/);
+
+  const vip = buildDeterministicCampaign({
+    shopName: 'Corner Bakery',
+    shopType: 'Bakery',
+    analysis,
+    tone: 'vip',
+  });
+  assert.equal(vip.tone, 'vip');
+  assert.match(vip.whatsappMessage, /VIP Regulars Early Access/);
 });
 
 test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemini API', () => {
@@ -71,6 +102,29 @@ test('buildGeminiEndpoint routes AQ. keys to Vertex AI and standard keys to Gemi
 
   const studioUrl = buildGeminiEndpoint('gemini-2.5-flash', 'AIza-test-key');
   assert.match(studioUrl, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-2\.5-flash:generateContent\?key=/);
+});
+
+test('extractInventoryFromFile rejects unsupported MIME types and falls back cleanly without API key', async () => {
+  await assert.rejects(
+    () => extractInventoryFromFile({ base64Data: 'abc', mimeType: 'application/zip', fileName: 'test.zip' }),
+    /unsupported file type/i
+  );
+
+  const prevKey = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    const result = await extractInventoryFromFile({
+      base64Data: 'ZmFrZQ==',
+      mimeType: 'image/jpeg',
+      fileName: 'notepad.jpg',
+    });
+    assert.equal(result.source, 'fallback-extractor');
+    assert.equal(result.confidence, 'demo-preview');
+    assert.ok(result.confidenceLabel);
+    assert.match(result.extractedText, /Sourdough/);
+  } finally {
+    if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+  }
 });
 
 test('POST /api/analyze returns 200 with structured analysis and campaign', async () => {
@@ -93,6 +147,31 @@ test('POST /api/analyze returns 200 with structured analysis and campaign', asyn
     assert.equal(body.analysis.summary.expiringCount, 1);
     assert.equal(body.analysis.summary.stockoutCount, 1);
     assert.ok(body.campaign.whatsappMessage.includes('Test Market'));
+  } finally {
+    server.close();
+  }
+});
+
+test('POST /api/extract-document validates MIME type and returns extracted inventory rows', async () => {
+  const server = app.listen(0);
+  const { port } = server.address();
+
+  try {
+    const badRes = await fetch(`http://127.0.0.1:${port}/api/extract-document`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data: 'abc', mimeType: 'text/html', fileName: 'bad.html' }),
+    });
+    assert.equal(badRes.status, 400);
+
+    const okRes = await fetch(`http://127.0.0.1:${port}/api/extract-document`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64Data: 'ZmFrZQ==', mimeType: 'image/png', fileName: 'shelf.png' }),
+    });
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json();
+    assert.ok(typeof body.extractedText === 'string' && body.extractedText.length > 0);
   } finally {
     server.close();
   }

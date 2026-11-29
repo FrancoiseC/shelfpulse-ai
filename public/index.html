@@ -33,6 +33,24 @@
         <button type="button" class="btn btn-secondary" data-preset="pharmacy">Local Pharmacy</button>
       </div>
 
+      <div class="upload-box">
+        <div class="upload-header-row">
+          <label for="stock-file-input" class="upload-label">
+            📄 Auto-Fill from Photo of Paper Notes, PDF, or CSV/Excel Export
+          </label>
+          <span id="upload-confidence-badge" class="confidence-pill" hidden></span>
+        </div>
+        <input
+          id="stock-file-input"
+          type="file"
+          accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
+          aria-describedby="upload-help"
+        />
+        <small id="upload-help" class="help-text">
+          Snap a photo of handwritten shelf notes, upload a PDF invoice/sheet, or select a CSV spreadsheet to populate the form automatically.
+        </small>
+      </div>
+
       <form id="inventory-form" novalidate>
         <div class="form-row">
           <div class="form-group">
@@ -120,10 +138,16 @@
       <article class="card" aria-labelledby="whatsapp-heading">
         <div class="card-header-flex">
           <h3 id="whatsapp-heading">3. WhatsApp Neighborhood Broadcast</h3>
-          <span id="ai-source-badge" class="source-pill">Ready</span>
+          <div class="tone-control">
+            <label for="tone-select" class="sr-only">Campaign Tone</label>
+            <select id="tone-select" aria-label="WhatsApp campaign tone">
+              <option value="warm" selected>Tone: Warm &amp; Neighborly</option>
+              <option value="urgent">Tone: Urgent Flash Sale</option>
+              <option value="vip">Tone: VIP Regulars</option>
+            </select>
+          </div>
         </div>
-        <label for="whatsapp-output" class="sr-only">Generated WhatsApp message</label>
-        <textarea id="whatsapp-output" rows="6" readonly></textarea>
+        <textarea id="whatsapp-output" rows="9" readonly aria-label="Generated WhatsApp broadcast message"></textarea>
         <div class="action-row">
           <button type="button" id="copy-whatsapp-btn" class="btn btn-secondary">Copy Message</button>
           <a id="share-whatsapp-link" class="btn btn-primary" href="https://wa.me/" target="_blank" rel="noopener noreferrer">
@@ -135,13 +159,31 @@
       <article class="card" aria-labelledby="poster-heading">
         <div class="card-header-flex">
           <h3 id="poster-heading">4. In-Store Counter Flash Display</h3>
-          <button type="button" id="print-poster-btn" class="btn btn-secondary">Print Sign</button>
+          <button type="button" id="print-poster-btn" class="btn btn-secondary">Print Counter Sign</button>
         </div>
         <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign">
-          <p class="poster-kicker" id="poster-shop-label">NEIGHBORHOOD SPECIAL</p>
-          <h4 id="poster-headline">FRESH DAILY SAVINGS IN STORE TODAY</h4>
-          <p id="poster-subheadline">Analyze your stock log to generate a ready-to-print shelf sign.</p>
-          <p class="poster-cta" id="poster-cta">Ask at the counter while supplies last!</p>
+          <div class="poster-top-ribbon">IN-STORE COUNTER DISPLAY • TODAY ONLY</div>
+          <p class="poster-kicker" id="poster-shop-label">SUNRISE ARTISAN BAKERY</p>
+          <h4 id="poster-headline">FLASH SALE: UP TO 50% OFF TODAY!</h4>
+          <p class="poster-sub" id="poster-subheadline">Almond Croissants (40% OFF) • Sourdough Country Loaves (40% OFF)</p>
+          <div class="poster-footer-grid">
+            <div class="poster-qr-box" aria-hidden="true">
+              <svg viewBox="0 0 36 36" width="52" height="52" fill="#0f172a">
+                <rect x="2" y="2" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
+                <rect x="5" y="5" width="4" height="4"/>
+                <rect x="24" y="2" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
+                <rect x="27" y="5" width="4" height="4"/>
+                <rect x="2" y="24" width="10" height="10" fill="none" stroke="#0f172a" stroke-width="2.5"/>
+                <rect x="5" y="27" width="4" height="4"/>
+                <rect x="15" y="4" width="3" height="3"/><rect x="19" y="8" width="3" height="3"/>
+                <rect x="15" y="15" width="6" height="6"/><rect x="24" y="16" width="4" height="3"/>
+                <rect x="4" y="16" width="6" height="3"/><rect x="16" y="25" width="4" height="4"/>
+                <rect x="24" y="24" width="4" height="4"/><rect x="30" y="28" width="4" height="6"/>
+              </svg>
+              <span>SCAN OR TEXT<br/><strong>RESERVE</strong></span>
+            </div>
+            <p class="poster-cta" id="poster-cta">Ask at the counter today • Limited quantities available!</p>
+          </div>
         </div>
       </article>
     </section>

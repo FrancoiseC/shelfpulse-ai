@@ -144,6 +144,60 @@ body {
   margin-bottom: 0.9rem;
 }
 
+.upload-box {
+  background: #f8fafc;
+  border: 1.5px dashed #64748b;
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  margin-bottom: 0.95rem;
+}
+
+.upload-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.35rem;
+}
+
+.upload-label {
+  display: block;
+  font-weight: 700;
+  font-size: 0.88rem;
+  margin-bottom: 0;
+  color: #0f172a;
+}
+
+.confidence-pill {
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.confidence-pill.confidence-high {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #10b981;
+}
+
+.confidence-pill.confidence-warn {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.upload-box input[type="file"] {
+  width: 100%;
+  padding: 0.35rem;
+  font-size: 0.85rem;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+}
+
 .form-row {
   display: grid;
   grid-template-columns: 1.2fr 0.8fr;
@@ -363,8 +417,17 @@ th {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.65rem;
+}
+
+.tone-control select {
+  font-size: 0.82rem;
+  font-weight: 600;
+  padding: 0.3rem 0.6rem;
+  background: #f1f5f9;
+  border-color: #64748b;
 }
 
 .source-pill {
@@ -384,12 +447,25 @@ th {
 }
 
 .poster-box {
-  border: 4px dashed #0f172a;
-  background: #fefce8;
+  border: 3px dashed #0f172a;
+  background: linear-gradient(180deg, #fefce8 0%, #fef9c3 100%);
   color: #0f172a;
-  padding: 1.5rem;
+  padding: 1.35rem;
   text-align: center;
-  border-radius: 8px;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 4px #ffffff;
+}
+
+.poster-top-ribbon {
+  display: inline-block;
+  background: #0f5132;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  margin-bottom: 0.55rem;
 }
 
 .poster-kicker {
@@ -397,22 +473,53 @@ th {
   font-weight: 800;
   letter-spacing: 0.08em;
   font-size: 0.85rem;
+  color: #0f172a;
 }
 
 .poster-box h4 {
-  margin: 0.5rem 0;
-  font-size: 1.5rem;
+  margin: 0.45rem 0;
+  font-size: 1.55rem;
+  line-height: 1.2;
+}
+
+.poster-sub {
+  font-weight: 600;
+  font-size: 0.98rem;
+  margin: 0.4rem 0 0.9rem;
+}
+
+.poster-footer-grid {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  padding-top: 0.75rem;
+  border-top: 1.5px solid #ca8a04;
+}
+
+.poster-qr-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: #ffffff;
+  border: 1.5px solid #0f172a;
+  padding: 0.35rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  text-align: left;
   line-height: 1.2;
 }
 
 .poster-cta {
-  margin: 0.75rem 0 0;
+  margin: 0;
   font-weight: 700;
   background: #0f172a;
   color: #ffffff;
   display: inline-block;
-  padding: 0.35rem 0.85rem;
-  border-radius: 4px;
+  padding: 0.45rem 0.9rem;
+  border-radius: 6px;
+  font-size: 0.9rem;
 }
 
 .site-footer {
