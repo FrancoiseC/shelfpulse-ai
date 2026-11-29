@@ -75,14 +75,30 @@
           <button type="button" class="btn btn-secondary btn-sm" data-preset="grocery" aria-label="Load Corner Grocery preset">Corner Grocery</button>
           <button type="button" class="btn btn-secondary btn-sm" data-preset="pharmacy" aria-label="Load Local Pharmacy preset">Local Pharmacy</button>
         </div>
-        <button
-          type="button"
-          id="reset-store-btn"
-          class="btn btn-reset btn-sm"
-          aria-label="Reset store and start a new blank business"
-        >
-          + New Store / Reset
-        </button>
+        <div class="new-store-actions">
+          <label for="new-store-file-input" class="btn btn-secondary btn-sm new-store-file-btn" aria-label="Start a brand-new store from a photo, PDF, or CSV file">
+            📂 Start New Business from File
+            <input
+              id="new-store-file-input"
+              type="file"
+              accept=".csv,.tsv,.txt,.pdf,image/jpeg,image/png,image/webp"
+              class="sr-only"
+            />
+          </label>
+          <button
+            type="button"
+            id="reset-store-btn"
+            class="btn btn-reset btn-sm"
+            aria-label="Reset store and open new business setup"
+          >
+            + New Store / Reset
+          </button>
+        </div>
+      </div>
+
+      <div id="new-store-dropzone" class="new-store-dropzone" role="region" aria-label="Drop a photo, PDF, or CSV to start a brand-new store" hidden>
+        <p class="dropzone-title">Drop a Photo, PDF, or CSV/Excel file here to launch a brand-new store</p>
+        <p class="help-text">Clears old demo rows, configures your store, extracts items, and runs live triage immediately.</p>
       </div>
     </section>
 
@@ -243,7 +259,19 @@
         </div>
 
         <article class="card" aria-labelledby="triage-heading" aria-live="polite">
-          <h3 id="triage-heading">2. Actionable Stock Alerts</h3>
+          <div class="card-header-flex">
+            <h3 id="triage-heading">2. Actionable Stock Alerts</h3>
+            <div id="alerts-estimate-bar" class="alerts-estimate-bar" hidden>
+              <button
+                type="button"
+                id="accept-all-estimates-btn"
+                class="btn btn-verify btn-sm"
+                aria-label="Accept all AI-estimated inventory values and mark rows verified"
+              >
+                ✓ Accept All AI Estimates
+              </button>
+            </div>
+          </div>
           <div id="bundle-callout" class="bundle-callout" hidden></div>
           <div id="reorder-callout" class="reorder-callout" hidden></div>
           <div class="table-wrapper">
@@ -294,16 +322,25 @@
             <button type="button" id="print-poster-btn" class="btn btn-secondary" aria-label="Print in-store counter flash display sign">Print Counter Sign</button>
           </div>
           <div id="printable-poster" class="poster-box" role="region" aria-label="Printable in-store flash sale sign" aria-live="polite">
-            <div class="poster-top-ribbon">IN-STORE COUNTER DISPLAY • TODAY ONLY</div>
-            <p class="poster-kicker" id="poster-shop-label">SUNRISE ARTISAN BAKERY</p>
+            <div class="poster-top-bar">
+              <div class="poster-store-badge">
+                <span class="poster-kicker" id="poster-shop-label">SUNRISE ARTISAN BAKERY</span>
+                <span class="poster-category-pill" id="poster-category-pill">Bakery</span>
+              </div>
+              <span class="poster-top-ribbon">TODAY ONLY • FLASH OFFER</span>
+            </div>
             <h4 id="poster-headline">LOADING TODAY'S FRESH SAVINGS...</h4>
-            <p class="poster-sub" id="poster-subheadline">Synchronizing clearance items and bundle specials...</p>
+            <p class="poster-sub sr-only" id="poster-subheadline">Synchronizing clearance items and bundle specials...</p>
+            <div id="poster-deals-grid" class="poster-deals-grid" aria-label="Flash sale items and prices"></div>
             <div class="poster-footer-grid">
+              <div class="poster-cta-wrap">
+                <p class="poster-cta" id="poster-cta">Text RESERVE or Ask at Counter • While Supplies Last</p>
+                <p class="poster-footnote">Fresh local savings • Limited quantities in store today</p>
+              </div>
               <div class="poster-qr-box">
                 <div id="poster-qr-container" class="poster-qr-code" aria-label="WhatsApp reservation QR code"></div>
                 <span class="poster-qr-caption">SCAN OR TEXT <strong>RESERVE</strong></span>
               </div>
-              <p class="poster-cta" id="poster-cta">Ask at the counter today • Limited quantities available!</p>
             </div>
           </div>
         </article>

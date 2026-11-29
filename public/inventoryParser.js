@@ -25,10 +25,8 @@
     [/\blavendar\b/gi, 'lavender'],
   ];
 
-  /**
-   * Sanitizes plain text input by stripping control characters, HTML tags/angle brackets,
-   * and enforcing a maximum length.
-   */
+  const ALLOWED_TONES = new Set(['warm', 'urgent', 'vip']);
+
   function sanitizeText(value, maxLen = 120) {
     if (typeof value !== 'string') return '';
     return value
@@ -40,9 +38,6 @@
       .slice(0, maxLen);
   }
 
-  /**
-   * Normalizes minor OCR/handwriting typos and uniform-case item names into clean Title Case.
-   */
   function normalizeItemName(rawName) {
     let cleaned = sanitizeText(rawName, 80).replace(/\s+/g, ' ');
     if (!cleaned) return '';
@@ -112,10 +107,6 @@
     return [line.trim()];
   }
 
-  /**
-   * Parses raw inventory text into structured row objects, preserving partial/incomplete rows
-   * with explicit null values and a missingFields array instead of discarding or inventing fake zeros.
-   */
   function parseInventoryRows(rawText) {
     if (typeof rawText !== 'string' || !rawText.trim()) {
       return [];
@@ -183,10 +174,6 @@
       .join('\n');
   }
 
-  /**
-   * Appends newly imported inventory rows to existing rows (skipping only exact duplicates where
-   * item name, stock quantity, and unit price all match), or replaces when shouldAppend is false.
-   */
   function mergeInventoryRows(existingRaw, incomingRaw, shouldAppend = true) {
     const incomingRows = parseInventoryRows(incomingRaw);
     if (!shouldAppend) {
@@ -224,6 +211,293 @@
     };
   }
 
+  function computeFlashPrice(unitPrice, discountPct) {
+    const price = Number(unitPrice) || 0;
+    const pct = Math.max(0, Math.min(95, Number(discountPct) || 0));
+    return Number((price * (1 - pct / 100)).toFixed(2));
+  }
+
+  /**
+   * Pure deterministic inventory triage (shared by Node backend & browser at $0 API cost).
+   */
+  function analyzeInventory(items) {
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('At least one valid inventory item is required.');
+    }
+
+    const expiringSoon = [];
+    const deadStock = [];
+    const stockoutRisks = [];
+    const healthy = [];
+
+    let capitalAtRisk = 0;
+
+    for (const item of items) {
+      if (
+        typeof item.stock !== 'number' ||
+        item.stock < 0 ||
+        typeof item.dailyVelocity !== 'number' ||
+        item.dailyVelocity < 0 ||
+        typeof item.price !== 'number' ||
+        item.price < 0
+      ) {
+        throw new Error('Inventory numeric values (stock, dailyVelocity, price) must be non-negative numbers.');
+      }
+
+      const daysOfCover = item.dailyVelocity > 0 ? Number((item.stock / item.dailyVelocity).toFixed(1)) : Infinity;
+      const stockValue = Number((item.stock * item.price).toFixed(2));
+
+      const enriched = {
+        ...item,
+        daysOfCover: Number.isFinite(daysOfCover) ? daysOfCover : 999,
+        stockValue,
+        flags: [],
+        recommendedDiscountPct: 0,
+        flashPrice: Number(item.price.toFixed(2)),
+      };
+
+      // 1. Expiring Soon: stock exceeds remaining shelf life
+      if (
+        item.daysToExpiry !== null &&
+        item.daysToExpiry >= 0 &&
+        daysOfCover > item.daysToExpiry
+      ) {
+        const expectedUnitsSold = item.dailyVelocity * item.daysToExpiry;
+        const projectedWasteUnits = Math.max(0, Number((item.stock - expectedUnitsSold).toFixed(1)));
+        const wasteRatio = item.stock > 0 ? projectedWasteUnits / item.stock : 0;
+
+        let urgencyDiscount = 25;
+        let dealTierLabel = 'Fresh Saver';
+        if (wasteRatio > 0.7 || item.daysToExpiry <= 1) {
+          urgencyDiscount = 50;
+          dealTierLabel = 'Clearance Flash Deal';
+        } else if (wasteRatio >= 0.4 || item.daysToExpiry <= 2) {
+          urgencyDiscount = 40;
+          dealTierLabel = 'Priority Clearance';
+        }
+
+        enriched.flags.push('EXPIRING_SOON');
+        enriched.projectedWasteUnits = projectedWasteUnits;
+        enriched.wasteRatioPct = Math.round(wasteRatio * 100);
+        enriched.dealTierLabel = dealTierLabel;
+        enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, urgencyDiscount);
+        enriched.flashPrice = computeFlashPrice(item.price, enriched.recommendedDiscountPct);
+        expiringSoon.push(enriched);
+        capitalAtRisk += stockValue;
+      }
+
+      // 2. Dead Stock: Over 25 days of cover with low movement (<= 0.4/day) and stock >= 10
+      if (item.stock >= 10 && (item.dailyVelocity <= 0.4 || daysOfCover >= 25)) {
+        enriched.flags.push('DEAD_STOCK');
+        if (!enriched.dealTierLabel) {
+          enriched.dealTierLabel = daysOfCover > 60 ? 'Bundle Only / 20% OFF' : 'Slow-Mover Special';
+        }
+        enriched.recommendedDiscountPct = Math.max(enriched.recommendedDiscountPct, 20);
+        enriched.flashPrice = computeFlashPrice(item.price, enriched.recommendedDiscountPct);
+        if (!expiringSoon.includes(enriched)) {
+          deadStock.push(enriched);
+          capitalAtRisk += stockValue;
+        }
+      }
+
+      // 3. Low-Cover Stockout Risk: actively selling items with <= 2.5 days of cover remaining
+      if (item.dailyVelocity > 0 && daysOfCover <= 2.5) {
+        enriched.flags.push('STOCKOUT_RISK');
+        stockoutRisks.push(enriched);
+      }
+
+      if (enriched.flags.length === 0) {
+        healthy.push(enriched);
+      }
+    }
+
+    const promoCandidates = [...expiringSoon, ...deadStock];
+    const bundleIdea =
+      promoCandidates.length > 0 && stockoutRisks.length > 0
+        ? {
+            anchorItem: stockoutRisks[0].name,
+            promoItem: promoCandidates[0].name,
+            suggestedDiscountPct: promoCandidates[0].recommendedDiscountPct || 25,
+            rationale: `Pair popular "${stockoutRisks[0].name}" with "${promoCandidates[0].name}" (${promoCandidates[0].recommendedDiscountPct}% off) to clear slow/expiring stock while customers shop staples.`,
+          }
+        : null;
+
+    return {
+      summary: {
+        totalSkus: items.length,
+        expiringCount: expiringSoon.length,
+        deadStockCount: deadStock.length,
+        stockoutCount: stockoutRisks.length,
+        healthyCount: healthy.length,
+        capitalAtRisk: Number(capitalAtRisk.toFixed(2)),
+      },
+      expiringSoon,
+      deadStock,
+      stockoutRisks,
+      healthy,
+      bundleIdea,
+    };
+  }
+
+  function normalizeTone(tone) {
+    const cleaned = typeof tone === 'string' ? tone.trim().toLowerCase() : 'warm';
+    return ALLOWED_TONES.has(cleaned) ? cleaned : 'warm';
+  }
+
+  function formatAudienceForPhrase(audience) {
+    const cleaned = sanitizeText(audience, 80);
+    if (!cleaned) return '';
+    if (/^[A-Z]{2,}\b/.test(cleaned)) return cleaned;
+    return cleaned.charAt(0).toLowerCase() + cleaned.slice(1);
+  }
+
+  function formatHumanExpiryHint(daysToExpiry) {
+    if (daysToExpiry === null || daysToExpiry === undefined) return 'limited shelf batch';
+    if (daysToExpiry <= 1) return 'last day — baked fresh!';
+    if (daysToExpiry === 2) return 'expires tomorrow';
+    return `only ${daysToExpiry} days left`;
+  }
+
+  function getDealUrgencyTag(item) {
+    if (item.daysToExpiry !== null && item.daysToExpiry !== undefined) {
+      if (item.daysToExpiry <= 1) return 'Last Day — Fresh!';
+      if (item.daysToExpiry === 2) return 'Expires Tomorrow';
+      return 'Limited Batch';
+    }
+    return 'Limited Batch';
+  }
+
+  /**
+   * Pure deterministic WhatsApp & Counter Flash Display campaign generator ($0 API cost).
+   */
+  function buildDeterministicCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
+    const safeShop = sanitizeText(shopName, 60) || 'Neighborhood Store';
+    const safeType = sanitizeText(shopType, 40) || 'Local Shop';
+    const safeTone = normalizeTone(tone);
+    const safeAudience = sanitizeText(audience, 80);
+    const phrasedAudience = formatAudienceForPhrase(safeAudience);
+
+    const targets = [...analysis.expiringSoon, ...analysis.deadStock].slice(0, 4);
+    const targetLines =
+      targets.length > 0
+        ? targets
+            .slice(0, 3)
+            .map(
+              (item) =>
+                `• *${item.name}*: ${item.recommendedDiscountPct}% OFF ($${item.price.toFixed(2)} → $${item.flashPrice.toFixed(2)}, ${item.stock} left — ${formatHumanExpiryHint(
+                  item.daysToExpiry
+                )})`
+            )
+            .join('\n')
+        : '• Fresh daily neighborhood specials available in-store today!';
+
+    const bundleText = analysis.bundleIdea
+      ? `\n🎁 *Neighbor Combo:* Buy ${analysis.bundleIdea.anchorItem} & get ${analysis.bundleIdea.promoItem} at ${analysis.bundleIdea.suggestedDiscountPct}% OFF!`
+      : '';
+
+    const maxDiscount = targets.length > 0 ? Math.max(...targets.map((t) => t.recommendedDiscountPct)) : 0;
+    const audienceWarm = phrasedAudience
+      ? `Made for ${phrasedAudience} — keeping good food & goods out of the bin with fresh savings:\n`
+      : `We're keeping good food & goods out of the bin with fresh savings for our neighbors:\n`;
+    const audienceUrgent = phrasedAudience
+      ? `Calling ${phrasedAudience} — grab up to ${maxDiscount || 40}% OFF before closing tonight:\n`
+      : `Grab up to ${maxDiscount || 40}% OFF before closing tonight:\n`;
+    const audienceVip = phrasedAudience
+      ? `First dibs for ${phrasedAudience} & our favorite regulars before we post in-store:\n`
+      : `First dibs for our favorite regulars before we post in-store:\n`;
+
+    const openers = {
+      warm: `👋 *${safeShop} — Today's Neighborhood Specials!*\n\n${audienceWarm}`,
+      urgent: `⚡ *${safeShop} — TODAY ONLY FLASH CLEARANCE!*\n\n${audienceUrgent}`,
+      vip: `🌟 *${safeShop} — VIP Regulars Early Access!*\n\n${audienceVip}`,
+    };
+
+    const whatsappMessage =
+      `${openers[safeTone] || openers.warm}${targetLines}${bundleText}\n\n` +
+      `📍 Swing by today or reply *RESERVE* and we'll hold your bag at the counter!`;
+
+    const posterHeadline =
+      maxDiscount > 0
+        ? `FLASH SALE: UP TO ${maxDiscount}% OFF TODAY!`
+        : `${safeShop.toUpperCase()} DAILY FRESH SPECIALS`;
+
+    const posterSubheadline =
+      targets.length > 0
+        ? targets.map((t) => `${t.name} (${t.recommendedDiscountPct}% OFF)`).join('  •  ')
+        : `Support your local ${safeType.toLowerCase()} — fresh picks in store now`;
+
+    const posterDeals = targets.map((item) => ({
+      name: item.name,
+      originalPrice: Number(item.price.toFixed(2)),
+      flashPrice: computeFlashPrice(item.price, item.recommendedDiscountPct),
+      discountPct: item.recommendedDiscountPct,
+      stock: item.stock,
+      urgencyTag: getDealUrgencyTag(item),
+    }));
+
+    const reorderAlert =
+      analysis.stockoutRisks.length > 0
+        ? `Restock immediately: ${analysis.stockoutRisks
+            .map((s) => `${s.name} (${s.daysOfCover}d cover left at ${s.dailyVelocity}/day)`)
+            .join(', ')}.`
+        : '';
+
+    return {
+      source: 'deterministic-client-engine',
+      tone: safeTone,
+      audience: safeAudience,
+      whatsappMessage,
+      posterHeadline,
+      posterSubheadline,
+      posterDeals,
+      posterCallToAction: 'Text RESERVE or Ask at Counter • While Supplies Last',
+      reorderAlert,
+    };
+  }
+
+  /**
+   * Pure state-transition helpers for "Accept AI Estimate" verification workflow.
+   */
+  function createEstimateState() {
+    return {
+      estimated: new Map(), // rowKey -> Set<fieldName>
+      verified: new Set(),  // rowKey
+    };
+  }
+
+  function markRowEstimated(state, rowKey, fields) {
+    if (!rowKey || !Array.isArray(fields) || fields.length === 0) return;
+    state.verified.delete(rowKey);
+    state.estimated.set(rowKey, new Set(fields));
+  }
+
+  function acceptRowEstimate(state, rowKey) {
+    if (!state || !rowKey) return false;
+    const hadEstimate = state.estimated.delete(rowKey);
+    if (hadEstimate) {
+      state.verified.add(rowKey);
+    }
+    return hadEstimate;
+  }
+
+  function acceptAllEstimates(state) {
+    if (!state) return 0;
+    let count = 0;
+    for (const rowKey of state.estimated.keys()) {
+      state.verified.add(rowKey);
+      count++;
+    }
+    state.estimated.clear();
+    return count;
+  }
+
+  function getRowEstimateStatus(state, rowKey) {
+    if (!state || !rowKey) return 'none';
+    if (state.estimated.has(rowKey) && state.estimated.get(rowKey).size > 0) return 'ai-estimate';
+    if (state.verified.has(rowKey)) return 'verified';
+    return 'none';
+  }
+
   return {
     MAX_ITEMS,
     MAX_RAW_LENGTH,
@@ -234,5 +508,17 @@
     parseInventoryRows,
     formatRowsToCsv,
     mergeInventoryRows,
+    computeFlashPrice,
+    analyzeInventory,
+    normalizeTone,
+    formatAudienceForPhrase,
+    formatHumanExpiryHint,
+    getDealUrgencyTag,
+    buildDeterministicCampaign,
+    createEstimateState,
+    markRowEstimated,
+    acceptRowEstimate,
+    acceptAllEstimates,
+    getRowEstimateStatus,
   };
 });

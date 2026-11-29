@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { GoogleGenAI } = require('@google/genai');
 const {
@@ -6,10 +7,17 @@ const {
   parseInventoryRows,
   formatRowsToCsv,
 } = require('./inventoryEngine');
-const { parseOptionalNumber, parseExpiryCell } = require('../public/inventoryParser');
+const {
+  parseOptionalNumber,
+  parseExpiryCell,
+  normalizeTone,
+  formatAudienceForPhrase,
+  buildDeterministicCampaign,
+} = require('../public/inventoryParser');
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const VISION_MODEL = 'gemini-3.5-flash-lite';
+const VISION_MAX_OUTPUT_TOKENS = 512;
+const MAX_CACHE_ENTRIES = 200;
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
@@ -18,6 +26,54 @@ const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
 ]);
 
+const CATEGORY_EXTRACTION_DEFAULTS = {
+  Bakery: { dailyVelocity: 4, daysToExpiry: 3, isNonPerishable: false, price: 4.5 },
+  'Grocery Store': { dailyVelocity: 5, daysToExpiry: 3, isNonPerishable: false, price: 4.0 },
+  Pharmacy: { dailyVelocity: 2, daysToExpiry: 30, isNonPerishable: false, price: 12.0 },
+  Boutique: { dailyVelocity: 1, daysToExpiry: null, isNonPerishable: true, price: 24.0 },
+};
+
+// In-memory SHA-256 extraction cache so repeated uploads cost $0 API calls
+const extractionCache = new Map();
+
+function computePayloadHash(base64Data, mimeType, shopType) {
+  return crypto
+    .createHash('sha256')
+    .update(`${mimeType}|${shopType}|`)
+    .update(base64Data)
+    .digest('hex');
+}
+
+function getCachedExtraction(cacheKey) {
+  const hit = extractionCache.get(cacheKey);
+  if (!hit) return null;
+  return {
+    ...hit,
+    rows: hit.rows.map((r) => ({
+      ...r,
+      missingFields: [...r.missingFields],
+      estimatedFields: [...(r.estimatedFields || [])],
+    })),
+    cached: true,
+  };
+}
+
+function setCachedExtraction(cacheKey, payload) {
+  if (extractionCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = extractionCache.keys().next().value;
+    extractionCache.delete(oldestKey);
+  }
+  extractionCache.set(cacheKey, payload);
+}
+
+function clearExtractionCache() {
+  extractionCache.clear();
+}
+
+function getExtractionCacheSize() {
+  return extractionCache.size;
+}
+
 /**
  * Extracts readable text from uncompressed or FlateDecode PDF streams without external dependencies.
  */
@@ -25,7 +81,6 @@ function extractTextFromPdfBuffer(buffer) {
   const raw = buffer.toString('latin1');
   const chunks = [];
 
-  // 1. Decompress FlateDecode streams
   const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
   let match;
   while ((match = streamRegex.exec(raw)) !== null) {
@@ -39,7 +94,6 @@ function extractTextFromPdfBuffer(buffer) {
   }
 
   const combined = chunks.length > 0 ? chunks.join('\n') : raw;
-  // Extract text inside PDF (...) literal strings
   const textTokens = [];
   const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
   let tMatch;
@@ -56,9 +110,6 @@ function extractTextFromPdfBuffer(buffer) {
   return textTokens.join(' ');
 }
 
-/**
- * Reconstructs structured 5-column rows from extracted PDF tokens (e.g., Stock Entries.pdf).
- */
 function parsePdfTableText(pdfText) {
   const rowPattern =
     /([A-Za-z][A-Za-z0-9\s()\-&/]+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+|NA|N\/A|-)\s+\$?(\d+(?:\.\d+)?)/gi;
@@ -75,35 +126,12 @@ function parsePdfTableText(pdfText) {
   return rows.join('\n');
 }
 
-const ALLOWED_TONES = new Set(['warm', 'urgent', 'vip']);
-
-function normalizeTone(tone) {
-  const cleaned = typeof tone === 'string' ? tone.trim().toLowerCase() : 'warm';
-  return ALLOWED_TONES.has(cleaned) ? cleaned : 'warm';
-}
-
-function formatAudienceForPhrase(audience) {
-  const cleaned = sanitizeText(audience, 80);
-  if (!cleaned) return '';
-  if (/^[A-Z]{2,}\b/.test(cleaned)) return cleaned;
-  return cleaned.charAt(0).toLowerCase() + cleaned.slice(1);
-}
-
-function formatHumanExpiryHint(daysToExpiry) {
-  if (daysToExpiry === null || daysToExpiry === undefined) return 'limited shelf batch';
-  if (daysToExpiry <= 1) return 'last day — baked fresh!';
-  if (daysToExpiry === 2) return 'expires tomorrow';
-  return `only ${daysToExpiry} days left`;
-}
-
 function isPlaceholderApiKey(apiKey) {
   return !apiKey || apiKey === 'your_api_key_here' || apiKey === 'your_gemini_api_key_here';
 }
 
-function getModelCascade() {
-  const configured = (process.env.GEMINI_MODEL || '').trim();
-  const list = [configured || PRIMARY_MODEL, FALLBACK_MODEL];
-  return Array.from(new Set(list.filter(Boolean)));
+function getVisionModel() {
+  return (process.env.GEMINI_MODEL || VISION_MODEL).trim() || VISION_MODEL;
 }
 
 function createGenAIClient(apiKey) {
@@ -113,34 +141,44 @@ function createGenAIClient(apiKey) {
   return new GoogleGenAI({ apiKey });
 }
 
-async function generateWithModelFallback(apiKey, { contents, config }) {
-  const ai = createGenAIClient(apiKey);
-  const models = getModelCascade();
-  let lastError = null;
-
-  for (const model of models) {
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config,
-      });
-      const text = typeof response?.text === 'string' ? response.text.trim() : '';
-      if (text) {
-        return { text, model };
-      }
-    } catch (err) {
-      lastError = err;
-    }
-  }
-
-  throw lastError || new Error('Gemini model returned an empty response.');
+function getCategoryDefaults(shopType) {
+  return CATEGORY_EXTRACTION_DEFAULTS[shopType] || CATEGORY_EXTRACTION_DEFAULTS.Bakery;
 }
 
-/**
- * Converts structured JSON returned by Gemini Vision ({ itemName, stockQty, dailySales, daysToExpiry, unitPrice })
- * into normalized ShelfPulse inventory row objects preserving missing fields as null.
- */
+function applySmartDefaultsToRows(rows, shopType = 'Bakery') {
+  const defaults = getCategoryDefaults(shopType);
+  return rows.map((row) => {
+    const estimatedFields = Array.isArray(row.estimatedFields) ? [...row.estimatedFields] : [];
+    const next = { ...row };
+
+    if (next.stock === null || next.stock === undefined) {
+      next.stock = 10;
+      estimatedFields.push('stock');
+    }
+    if (next.dailyVelocity === null || next.dailyVelocity === undefined) {
+      next.dailyVelocity = defaults.dailyVelocity;
+      estimatedFields.push('dailyVelocity');
+    }
+    if (!next.isNonPerishable && (next.daysToExpiry === null || next.daysToExpiry === undefined)) {
+      if (defaults.isNonPerishable) {
+        next.isNonPerishable = true;
+        next.daysToExpiry = null;
+      } else {
+        next.daysToExpiry = defaults.daysToExpiry;
+      }
+      estimatedFields.push('daysToExpiry');
+    }
+    if (next.price === null || next.price === undefined) {
+      next.price = defaults.price;
+      estimatedFields.push('price');
+    }
+
+    next.estimatedFields = Array.from(new Set(estimatedFields));
+    next.missingFields = [];
+    return next;
+  });
+}
+
 function parseStructuredExtractionJson(rawJsonText) {
   if (typeof rawJsonText !== 'string' || !rawJsonText.trim()) return [];
   const cleaned = rawJsonText
@@ -182,203 +220,6 @@ function parseStructuredExtractionJson(rawJsonText) {
   return rows;
 }
 
-function buildDeterministicCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
-  const safeShop = sanitizeText(shopName, 60) || 'Neighborhood Store';
-  const safeType = sanitizeText(shopType, 40) || 'Local Shop';
-  const safeTone = normalizeTone(tone);
-  const safeAudience = sanitizeText(audience, 80);
-  const phrasedAudience = formatAudienceForPhrase(safeAudience);
-
-  const targets = [...analysis.expiringSoon, ...analysis.deadStock].slice(0, 3);
-  const targetLines =
-    targets.length > 0
-      ? targets
-          .map(
-            (item) =>
-              `• *${item.name}*: ${item.recommendedDiscountPct}% OFF (${item.stock} left — ${formatHumanExpiryHint(
-                item.daysToExpiry
-              )})`
-          )
-          .join('\n')
-      : '• Fresh daily neighborhood specials available in-store today!';
-
-  const bundleText = analysis.bundleIdea
-    ? `\n🎁 *Neighbor Combo:* Buy ${analysis.bundleIdea.anchorItem} & get ${analysis.bundleIdea.promoItem} at ${analysis.bundleIdea.suggestedDiscountPct}% OFF!`
-    : '';
-
-  const maxDiscount = targets.length > 0 ? Math.max(...targets.map((t) => t.recommendedDiscountPct)) : 40;
-  const audienceWarm = phrasedAudience
-    ? `Made for ${phrasedAudience} — keeping good food & goods out of the bin with fresh savings:\n`
-    : `We're keeping good food & goods out of the bin with fresh savings for our neighbors:\n`;
-  const audienceUrgent = phrasedAudience
-    ? `Calling ${phrasedAudience} — grab up to ${maxDiscount}% OFF before closing tonight:\n`
-    : `Grab up to ${maxDiscount}% OFF before closing tonight:\n`;
-  const audienceVip = phrasedAudience
-    ? `First dibs for ${phrasedAudience} & our favorite regulars before we post in-store:\n`
-    : `First dibs for our favorite regulars before we post in-store:\n`;
-
-  const openers = {
-    warm: `👋 *${safeShop} — Today's Neighborhood Specials!*\n\n${audienceWarm}`,
-    urgent: `⚡ *${safeShop} — TODAY ONLY FLASH CLEARANCE!*\n\n${audienceUrgent}`,
-    vip: `🌟 *${safeShop} — VIP Regulars Early Access!*\n\n${audienceVip}`,
-  };
-
-  const whatsappMessage =
-    `${openers[safeTone] || openers.warm}${targetLines}${bundleText}\n\n` +
-    `📍 Swing by today or reply *RESERVE* and we'll hold your bag at the counter!`;
-
-  const posterHeadline =
-    targets.length > 0
-      ? `FLASH SALE: UP TO ${maxDiscount}% OFF TODAY!`
-      : `${safeShop.toUpperCase()} DAILY FRESH SPECIALS`;
-
-  const posterSubheadline =
-    targets.length > 0
-      ? targets.map((t) => `${t.name} (${t.recommendedDiscountPct}% OFF)`).join('  •  ')
-      : `Support your local ${safeType.toLowerCase()} — fresh picks in store now`;
-
-  const reorderAlert =
-    analysis.stockoutRisks.length > 0
-      ? `Restock immediately: ${analysis.stockoutRisks
-          .map((s) => `${s.name} (${s.daysOfCover}d cover left at ${s.dailyVelocity}/day)`)
-          .join(', ')}.`
-      : 'All fast-moving staples currently have safe stock coverage.';
-
-  return {
-    source: 'ai-merchandising-engine',
-    tone: safeTone,
-    audience: safeAudience,
-    whatsappMessage,
-    posterHeadline,
-    posterSubheadline,
-    posterCallToAction: 'Ask at the counter today • Limited quantities available!',
-    reorderAlert,
-  };
-}
-
-async function generateNeighborhoodCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const safeTone = normalizeTone(tone);
-  const safeAudience = sanitizeText(audience, 80);
-
-  if (isPlaceholderApiKey(apiKey)) {
-    return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
-  }
-
-  const safeShop = sanitizeText(shopName, 60) || 'Neighborhood Store';
-  const safeType = sanitizeText(shopType, 40) || 'Local Shop';
-
-  const toneDirective = {
-    warm: 'Warm & Neighborly — friendly local shopkeeper voice using natural retail phrasing (e.g., "last day — baked fresh!", "expires tomorrow", "limited shelf batch").',
-    urgent: 'Urgent Flash Sale — energetic, scarcity-driven today-only clearance tone that moves stock before closing.',
-    vip: 'VIP Regulars — appreciative, exclusive early-access tone rewarding loyal neighborhood regulars.',
-  }[safeTone];
-
-  const phrasedAudience = formatAudienceForPhrase(safeAudience);
-  const audienceLine = phrasedAudience
-    ? `Target Neighborhood Audience: ${phrasedAudience} (tailor the greeting naturally, e.g. "Made for ${phrasedAudience}...").`
-    : 'Target Neighborhood Audience: General neighborhood walk-in shoppers.';
-
-  const prompt = `You are a practical retail assistant helping "${safeShop}" (a local ${safeType}) clear near-expiry and dead stock without waste.
-Requested Campaign Tone: ${toneDirective}
-${audienceLine}
-Avoid robotic expiry labels like "fresh for 1d"; use appetizing natural retail phrasing instead.
-Given this inventory triage JSON:
-${JSON.stringify({
-    expiringSoon: analysis.expiringSoon.slice(0, 4),
-    deadStock: analysis.deadStock.slice(0, 4),
-    stockoutRisks: analysis.stockoutRisks.slice(0, 4),
-    bundleIdea: analysis.bundleIdea,
-  })}
-
-Return ONLY valid JSON with these exact string keys:
-{
-  "whatsappMessage": "Concise WhatsApp broadcast matching the requested tone and neighborhood audience, with bullet points, clear discounts, and reply-to-reserve CTA",
-  "posterHeadline": "Short punchy 6-word max headline for an in-store counter display sign",
-  "posterSubheadline": "Clear list of discounted items and bundle offer for the sign",
-  "posterCallToAction": "Short action line for shoppers walking past",
-  "reorderAlert": "Actionable 1-sentence supplier reorder reminder for fast-moving stockout items"
-}`;
-
-  try {
-    const { text, model } = await generateWithModelFallback(apiKey, {
-      contents: prompt,
-      config: {
-        temperature: 0.4,
-        responseMimeType: 'application/json',
-      },
-    });
-
-    const parsed = JSON.parse(text);
-    if (!parsed.whatsappMessage || !parsed.posterHeadline) {
-      return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
-    }
-
-    return {
-      source: 'gemini-ai',
-      model,
-      tone: safeTone,
-      audience: safeAudience,
-      whatsappMessage: sanitizeText(parsed.whatsappMessage, 1200),
-      posterHeadline: sanitizeText(parsed.posterHeadline, 120),
-      posterSubheadline: sanitizeText(parsed.posterSubheadline, 240),
-      posterCallToAction: sanitizeText(parsed.posterCallToAction, 120),
-      reorderAlert: sanitizeText(parsed.reorderAlert, 240),
-    };
-  } catch {
-    return buildDeterministicCampaign({ shopName, shopType, analysis, tone: safeTone, audience: safeAudience });
-  }
-}
-
-const CATEGORY_EXTRACTION_DEFAULTS = {
-  Bakery: { dailyVelocity: 4, daysToExpiry: 3, isNonPerishable: false, price: 4.5 },
-  'Grocery Store': { dailyVelocity: 5, daysToExpiry: 3, isNonPerishable: false, price: 4.0 },
-  Pharmacy: { dailyVelocity: 2, daysToExpiry: 30, isNonPerishable: false, price: 12.0 },
-  Boutique: { dailyVelocity: 1, daysToExpiry: null, isNonPerishable: true, price: 24.0 },
-};
-
-function getCategoryDefaults(shopType) {
-  return CATEGORY_EXTRACTION_DEFAULTS[shopType] || CATEGORY_EXTRACTION_DEFAULTS.Bakery;
-}
-
-/**
- * Fills sensible category-based defaults on any row missing dailyVelocity, daysToExpiry, or price
- * so sideways/partial handwritten notes can run triage immediately while tracking estimatedFields.
- */
-function applySmartDefaultsToRows(rows, shopType = 'Bakery') {
-  const defaults = getCategoryDefaults(shopType);
-  return rows.map((row) => {
-    const estimatedFields = Array.isArray(row.estimatedFields) ? [...row.estimatedFields] : [];
-    const next = { ...row };
-
-    if (next.stock === null || next.stock === undefined) {
-      next.stock = 10;
-      estimatedFields.push('stock');
-    }
-    if (next.dailyVelocity === null || next.dailyVelocity === undefined) {
-      next.dailyVelocity = defaults.dailyVelocity;
-      estimatedFields.push('dailyVelocity');
-    }
-    if (!next.isNonPerishable && (next.daysToExpiry === null || next.daysToExpiry === undefined)) {
-      if (defaults.isNonPerishable) {
-        next.isNonPerishable = true;
-        next.daysToExpiry = null;
-      } else {
-        next.daysToExpiry = defaults.daysToExpiry;
-      }
-      estimatedFields.push('daysToExpiry');
-    }
-    if (next.price === null || next.price === undefined) {
-      next.price = defaults.price;
-      estimatedFields.push('price');
-    }
-
-    next.estimatedFields = Array.from(new Set(estimatedFields));
-    next.missingFields = [];
-    return next;
-  });
-}
-
 function buildExtractionPayload({
   source,
   model = null,
@@ -388,6 +229,7 @@ function buildExtractionPayload({
   shopType = 'Bakery',
   autoEstimateMissing = true,
   warning = null,
+  cached = false,
 }) {
   const safeFile = sanitizeText(fileName, 60) || 'uploaded file';
   const parsedRows = Array.isArray(providedRows) ? providedRows : parseInventoryRows(rawExtractedText);
@@ -403,13 +245,13 @@ function buildExtractionPayload({
     missingFieldCount > 0
       ? `⚠ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • ${missingFieldCount} field${missingFieldCount === 1 ? '' : 's'} need input`
       : estimatedFieldCount > 0
-        ? `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} parsed • ${estimatedFieldCount} smart default${estimatedFieldCount === 1 ? '' : 's'} applied`
+        ? `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} parsed • ${estimatedFieldCount} AI estimate${estimatedFieldCount === 1 ? '' : 's'}`
         : `✓ ${rowCount} row${rowCount === 1 ? '' : 's'} imported • Ready to analyze`;
 
   const note =
     estimatedFieldCount > 0
-      ? `Extracted ${rowCount} row${rowCount === 1 ? '' : 's'} from "${safeFile}" with ${estimatedFieldCount} editable ${sanitizeText(shopType, 40) || 'store'} default${estimatedFieldCount === 1 ? '' : 's'}. Running analysis...`
-      : `Imported ${rowCount} complete row${rowCount === 1 ? '' : 's'} from "${safeFile}". Running analysis...`;
+      ? `Extracted ${rowCount} row${rowCount === 1 ? '' : 's'} from "${safeFile}" with ${estimatedFieldCount} editable ${sanitizeText(shopType, 40) || 'store'} AI estimate${estimatedFieldCount === 1 ? '' : 's'}.`
+      : `Imported ${rowCount} complete row${rowCount === 1 ? '' : 's'} from "${safeFile}".`;
 
   return {
     source,
@@ -424,7 +266,21 @@ function buildExtractionPayload({
     confidenceLabel,
     note,
     warning,
+    cached,
   };
+}
+
+/**
+ * Deterministic campaign generator ($0 API cost).
+ */
+async function generateNeighborhoodCampaign({ shopName, shopType, analysis, tone = 'warm', audience = '' }) {
+  return buildDeterministicCampaign({
+    shopName,
+    shopType,
+    analysis,
+    tone: normalizeTone(tone),
+    audience: sanitizeText(audience, 80),
+  });
 }
 
 async function extractInventoryFromFile({ base64Data, mimeType, fileName, shopType = 'Bakery' }) {
@@ -434,50 +290,67 @@ async function extractInventoryFromFile({ base64Data, mimeType, fileName, shopTy
   if (typeof base64Data !== 'string' || !base64Data.trim()) {
     throw new Error('Uploaded file is empty.');
   }
-  // ~4 MB base64 cap to keep request payloads safe and fast
   if (base64Data.length > 5_500_000) {
     throw new Error('File is too large. Please upload an image or PDF under 4 MB.');
   }
 
-  // Try deterministic zero-dependency PDF text extraction first for digital PDFs
+  const safeCategory = sanitizeText(shopType, 40) || 'Bakery';
+
+  // 1. Built-in sample photo short-circuit: $0 Gemini API cost, instant deterministic payload
+  const isBuiltInSample = sanitizeText(fileName, 60).toLowerCase() === 'sample-stock-note.jpg';
+  if (isBuiltInSample) {
+    const builtInSampleRows = [
+      'Almond Croissant, 10, 4, 1, 4.50',
+      'Chocolate Croissant, 10, 3, 2, 4.75',
+      'Sourdough Loaf, 6, 4, 1, 7.50',
+    ].join('\n');
+    return buildExtractionPayload({
+      source: 'sample-note-deterministic',
+      rawExtractedText: builtInSampleRows,
+      fileName,
+      shopType: safeCategory,
+    });
+  }
+
+  // 2. SHA-256 hash cache hit: $0 Gemini API cost on repeated identical uploads
+  const cacheKey = computePayloadHash(base64Data, mimeType, safeCategory);
+  const cachedHit = getCachedExtraction(cacheKey);
+  if (cachedHit) {
+    return cachedHit;
+  }
+
+  // 3. Zero-dependency native PDF text extraction for digital PDFs ($0 API cost)
   if (mimeType === 'application/pdf') {
     const pdfBuffer = Buffer.from(base64Data, 'base64');
     const pdfText = extractTextFromPdfBuffer(pdfBuffer);
     const parsedPdfRows = parsePdfTableText(pdfText);
     if (parsedPdfRows) {
-      return buildExtractionPayload({
+      const payload = buildExtractionPayload({
         source: 'native-pdf-parser',
         rawExtractedText: parsedPdfRows,
         fileName,
-        shopType,
+        shopType: safeCategory,
       });
+      setCachedExtraction(cacheKey, payload);
+      return payload;
     }
   }
 
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  const safeCategory = sanitizeText(shopType, 40) || 'Bakery';
-  const isBuiltInSample = sanitizeText(fileName, 60).toLowerCase() === 'sample-stock-note.jpg';
-  const builtInSampleRows = [
-    'Almond Croissant, 10, 4, 1, 4.50',
-    'Chocolate Croissant, 10, 3, 2, 4.75',
-    'Sourdough Loaf, 6, 4, 1, 7.50',
+  const fallbackRows = [
+    'ALMOND CROISSAT, 10, , , ',
+    'CHOCOLATE CROISSANT, 10, , , ',
   ].join('\n');
 
-  const fallbackRows = isBuiltInSample
-    ? builtInSampleRows
-    : [
-        'ALMOND CROISSAT, 10, , , ',
-        'CHOCOLATE CROISSANT, 10, , , ',
-      ].join('\n');
-  const fallbackSource = isBuiltInSample ? 'sample-note-extractor' : 'smart-handwritten-extractor';
-
   if (isPlaceholderApiKey(apiKey)) {
-    return buildExtractionPayload({
-      source: fallbackSource,
+    const payload = buildExtractionPayload({
+      source: 'smart-handwritten-extractor',
       rawExtractedText: fallbackRows,
       fileName,
       shopType: safeCategory,
     });
+    setCachedExtraction(cacheKey, payload);
+    return payload;
   }
 
   const isImage = mimeType.startsWith('image/');
@@ -500,8 +373,11 @@ Return ONLY a valid JSON array of objects with these exact keys:
   }
 ]`;
 
+  const model = getVisionModel();
   try {
-    const { text, model } = await generateWithModelFallback(apiKey, {
+    const ai = createGenAIClient(apiKey);
+    const response = await ai.models.generateContent({
+      model,
       contents: [
         {
           role: 'user',
@@ -518,46 +394,57 @@ Return ONLY a valid JSON array of objects with these exact keys:
       ],
       config: {
         temperature: 0.1,
+        maxOutputTokens: VISION_MAX_OUTPUT_TOKENS,
         responseMimeType: 'application/json',
       },
     });
 
+    const text = typeof response?.text === 'string' ? response.text.trim() : '';
     const structuredRows = parseStructuredExtractionJson(text);
     if (structuredRows.length === 0) {
-      return buildExtractionPayload({
-        source: fallbackSource,
+      const payload = buildExtractionPayload({
+        source: 'smart-handwritten-extractor',
         rawExtractedText: fallbackRows,
         fileName,
         shopType: safeCategory,
-        warning: 'Could not read structured items from Gemini response; applied editable fallback defaults.',
+        warning: 'Could not read structured items from Gemini response; applied editable AI estimates.',
       });
+      setCachedExtraction(cacheKey, payload);
+      return payload;
     }
 
-    return buildExtractionPayload({
+    const payload = buildExtractionPayload({
       source: 'gemini-vision',
       model,
       rows: structuredRows,
       fileName,
       shopType: safeCategory,
     });
+    setCachedExtraction(cacheKey, payload);
+    return payload;
   } catch (err) {
     const reason = sanitizeText(err?.message || 'Gemini Vision request failed', 140);
-    return buildExtractionPayload({
-      source: fallbackSource,
+    const payload = buildExtractionPayload({
+      source: 'smart-handwritten-extractor',
       rawExtractedText: fallbackRows,
       fileName,
       shopType: safeCategory,
-      warning: isBuiltInSample ? null : `Gemini Vision unavailable (${reason}) — applied editable ${safeCategory} defaults.`,
+      warning: `Gemini Vision unavailable (${reason}) — applied editable ${safeCategory} AI estimates.`,
     });
+    setCachedExtraction(cacheKey, payload);
+    return payload;
   }
 }
 
 module.exports = {
-  PRIMARY_MODEL,
-  FALLBACK_MODEL,
+  VISION_MODEL,
+  VISION_MAX_OUTPUT_TOKENS,
   ALLOWED_MIME_TYPES,
   CATEGORY_EXTRACTION_DEFAULTS,
-  getModelCascade,
+  getVisionModel,
+  computePayloadHash,
+  clearExtractionCache,
+  getExtractionCacheSize,
   applySmartDefaultsToRows,
   parseStructuredExtractionJson,
   extractTextFromPdfBuffer,

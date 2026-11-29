@@ -44,6 +44,9 @@ const CATEGORY_DEFAULTS = {
   Boutique: { expiry: 'NA', dailyVelocity: '1', price: '24.00' },
 };
 
+const MAX_UPLOAD_DIMENSION = 1024;
+const JPEG_COMPRESSION_QUALITY = 0.8;
+
 const Parser = window.ShelfPulseParser;
 
 const form = document.getElementById('inventory-form');
@@ -57,6 +60,8 @@ const confidenceBadge = document.getElementById('upload-confidence-badge');
 const toneSelect = document.getElementById('tone-select');
 const themeToggleBtn = document.getElementById('theme-toggle-btn');
 const resetStoreBtn = document.getElementById('reset-store-btn');
+const newStoreFileInput = document.getElementById('new-store-file-input');
+const newStoreDropzone = document.getElementById('new-store-dropzone');
 const printReportBtn = document.getElementById('print-report-btn');
 const toggleGridBtn = document.getElementById('toggle-grid-btn');
 const addRowBtn = document.getElementById('add-row-btn');
@@ -66,13 +71,16 @@ const appendUploadToggle = document.getElementById('append-upload-toggle');
 const structuredEditor = document.getElementById('structured-editor');
 const structuredTbody = document.getElementById('structured-tbody');
 const posterQrContainer = document.getElementById('poster-qr-container');
+const posterDealsGrid = document.getElementById('poster-deals-grid');
+const alertsEstimateBar = document.getElementById('alerts-estimate-bar');
+const acceptAllEstimatesBtn = document.getElementById('accept-all-estimates-btn');
 const fileInput = document.getElementById('stock-file-input');
 const trySamplePhotoBtn = document.getElementById('try-sample-photo-btn');
 const uploadLoadingEl = document.getElementById('upload-loading');
 const uploadLoadingText = document.getElementById('upload-loading-text');
 
-// Tracks auto-estimated field keys per imported row ("name|stock" -> Set<fieldKey>)
-const estimatedFieldsByRowKey = new Map();
+const estimateState = Parser.createEstimateState();
+let lastAnalysis = null;
 
 function makeRowKey(name, stock) {
   return `${String(name || '').trim().toLowerCase()}|${String(stock ?? '').trim()}`;
@@ -125,6 +133,68 @@ if (themeToggleBtn) {
   });
 }
 
+/**
+ * Client-side canvas image compression: resizes photos to max 1024px (JPEG 0.8)
+ * to keep uploads < 120 KB and minimize Gemini Vision token usage.
+ */
+async function compressImageToBase64(file) {
+  const readRawDataUrl = () =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read selected file.'));
+      reader.readAsDataURL(file);
+    });
+
+  const dataUrl = await readRawDataUrl();
+  const stripPrefix = (url) => {
+    const idx = url.indexOf(',');
+    return idx >= 0 ? url.slice(idx + 1) : url;
+  };
+
+  if (!file.type || !file.type.startsWith('image/')) {
+    return { base64Data: stripPrefix(dataUrl), mimeType: file.type || 'application/pdf' };
+  }
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image decode failed'));
+      el.src = dataUrl;
+    });
+
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+    if (!origW || !origH) {
+      return { base64Data: stripPrefix(dataUrl), mimeType: file.type };
+    }
+
+    const scale = Math.min(1, MAX_UPLOAD_DIMENSION / Math.max(origW, origH));
+    const targetW = Math.max(1, Math.round(origW * scale));
+    const targetH = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { base64Data: stripPrefix(dataUrl), mimeType: file.type };
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    const compressedUrl = canvas.toDataURL('image/jpeg', JPEG_COMPRESSION_QUALITY);
+    return {
+      base64Data: stripPrefix(compressedUrl),
+      mimeType: 'image/jpeg',
+    };
+  } catch {
+    return { base64Data: stripPrefix(dataUrl), mimeType: file.type };
+  }
+}
+
 function rowObjectToInputValues(row) {
   return [
     row.name || '',
@@ -167,11 +237,34 @@ function openFieldEditor() {
   toggleGridBtn.setAttribute('aria-expanded', 'true');
 }
 
+function refreshEstimateUI() {
+  if (structuredTbody) {
+    for (const tr of Array.from(structuredTbody.querySelectorAll('tr'))) {
+      updateRowVisualState(tr);
+    }
+  }
+  if (lastAnalysis) {
+    renderAlertsTable(lastAnalysis);
+  }
+  if (alertsEstimateBar) {
+    alertsEstimateBar.hidden = estimateState.estimated.size === 0;
+  }
+}
+
+function acceptSingleEstimate(rowKey) {
+  if (Parser.acceptRowEstimate(estimateState, rowKey)) {
+    refreshEstimateUI();
+    setStatusMessage('AI estimate accepted and marked Verified.', false);
+  }
+}
+
 function updateRowVisualState(tr) {
   const inputs = Array.from(tr.querySelectorAll('input'));
   const vals = inputs.map((inp) => inp.value.trim());
   const missingFields = evaluateRowValues(vals);
-  const estSet = estimatedFieldsByRowKey.get(makeRowKey(vals[0], vals[1])) || new Set();
+  const rowKey = makeRowKey(vals[0], vals[1]);
+  const estSet = estimateState.estimated.get(rowKey) || new Set();
+  const estStatus = Parser.getRowEstimateStatus(estimateState, rowKey);
 
   const fieldKeys = ['name', 'stock', 'dailyVelocity', 'daysToExpiry', 'price'];
   let estCount = 0;
@@ -184,20 +277,35 @@ function updateRowVisualState(tr) {
     inp.classList.toggle('cell-missing', isMissing);
     inp.classList.toggle('cell-estimated', isEstimated);
     inp.placeholder = isMissing ? 'Needs Input' : '';
-    inp.title = isEstimated ? 'Auto-estimated category default — edit if needed' : '';
+    inp.title = isEstimated ? 'AI Estimate — edit or click Accept AI Estimate to verify' : '';
   });
 
-  const statusCell = tr.querySelector('.row-status-pill');
+  const statusCell = tr.querySelector('.row-status-cell');
   if (statusCell) {
+    statusCell.replaceChildren();
+    const pill = document.createElement('span');
     if (missingFields.length > 0) {
-      statusCell.className = 'row-status-pill row-incomplete';
-      statusCell.textContent = `⚠️ Complete ${missingFields.length} ${missingFields.length === 1 ? 'field' : 'fields'}`;
-    } else if (estCount > 0) {
-      statusCell.className = 'row-status-pill row-estimated';
-      statusCell.textContent = `✦ ${estCount} Est.`;
+      pill.className = 'row-status-pill row-incomplete';
+      pill.textContent = `⚠️ Complete ${missingFields.length} ${missingFields.length === 1 ? 'field' : 'fields'}`;
+      statusCell.appendChild(pill);
+    } else if (estStatus === 'ai-estimate' && estCount > 0) {
+      pill.className = 'row-status-pill row-estimated';
+      pill.textContent = 'AI Estimate';
+      const acceptBtn = document.createElement('button');
+      acceptBtn.type = 'button';
+      acceptBtn.className = 'btn-accept-estimate';
+      acceptBtn.textContent = '✓ Accept';
+      acceptBtn.setAttribute('aria-label', `Accept AI estimate for ${vals[0] || 'item'}`);
+      acceptBtn.addEventListener('click', () => acceptSingleEstimate(rowKey));
+      statusCell.append(pill, acceptBtn);
+    } else if (estStatus === 'verified') {
+      pill.className = 'row-status-pill row-ready';
+      pill.textContent = '✓ Verified';
+      statusCell.appendChild(pill);
     } else {
-      statusCell.className = 'row-status-pill row-ready';
-      statusCell.textContent = '✓ Ready';
+      pill.className = 'row-status-pill row-ready';
+      pill.textContent = '✓ Ready';
+      statusCell.appendChild(pill);
     }
   }
 }
@@ -232,21 +340,25 @@ function appendGridRow(vals = ['', '', '', '', '']) {
     inp.addEventListener('input', () => {
       const inputs = tr.querySelectorAll('input');
       const key = makeRowKey(inputs[0].value, inputs[1].value);
-      const estSet = estimatedFieldsByRowKey.get(key);
+      const estSet = estimateState.estimated.get(key);
       if (estSet) {
         estSet.delete(fieldKeys[idx]);
-        if (estSet.size === 0) estimatedFieldsByRowKey.delete(key);
+        if (estSet.size === 0) {
+          estimateState.estimated.delete(key);
+          estimateState.verified.add(key);
+        }
       }
       syncTextareaFromGrid();
+      if (alertsEstimateBar) alertsEstimateBar.hidden = estimateState.estimated.size === 0;
     });
     td.appendChild(inp);
     tr.appendChild(td);
   });
 
   const statusTd = document.createElement('td');
-  const statusPill = document.createElement('span');
-  statusPill.className = 'row-status-pill';
-  statusTd.appendChild(statusPill);
+  const statusWrap = document.createElement('div');
+  statusWrap.className = 'status-cell-stack row-status-cell';
+  statusTd.appendChild(statusWrap);
   tr.appendChild(statusTd);
 
   const delTd = document.createElement('td');
@@ -338,19 +450,24 @@ function updateParserPreview() {
     previewEl.textContent = `✓ ${rows.length} valid inventory item${rows.length === 1 ? '' : 's'} parsed and ready`;
   }
   analyzeBtn.disabled = false;
-  if (confidenceBadge && !confidenceBadge.hidden) {
-    setConfidenceBadge(`✓ ${rows.length} row${rows.length === 1 ? '' : 's'} imported • Ready to analyze`, 'high');
-  }
   return { rows, missingFieldCount: 0, incompleteRowCount: 0 };
 }
 
-function resetStoreToBlank() {
-  estimatedFieldsByRowKey.clear();
+function resetStoreToBlank(showDropzone = true) {
+  estimateState.estimated.clear();
+  estimateState.verified.clear();
+  lastAnalysis = null;
+
   shopNameInput.value = '';
   if (shopAudienceInput) shopAudienceInput.value = '';
   rawInput.value = '';
   setConfidenceBadge('', '');
-  setStatusMessage('Started a fresh store — enter your store name, paste rows, or upload a photo/PDF/CSV.', false);
+  setStatusMessage('Started a fresh store — enter your store name, drop a Photo/PDF/CSV above, or paste stock rows.', false);
+
+  if (newStoreDropzone) {
+    newStoreDropzone.hidden = !showDropzone;
+  }
+  if (alertsEstimateBar) alertsEstimateBar.hidden = true;
 
   document.getElementById('kpi-expiring').textContent = '0';
   document.getElementById('kpi-dead').textContent = '0';
@@ -374,7 +491,7 @@ function resetStoreToBlank() {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 4;
-    td.textContent = 'No inventory loaded yet — paste stock entries, upload a photo/PDF/CSV, or add rows in the Field Editor.';
+    td.textContent = 'No inventory loaded yet — drop a Photo/PDF/CSV to start a new business or enter stock rows.';
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
@@ -386,9 +503,18 @@ function resetStoreToBlank() {
   document.getElementById('share-whatsapp-link').href = 'https://wa.me/';
 
   document.getElementById('poster-shop-label').textContent = 'MY NEIGHBORHOOD SHOP';
+  const catPill = document.getElementById('poster-category-pill');
+  if (catPill) catPill.textContent = shopTypeInput ? shopTypeInput.value : 'Local Shop';
   document.getElementById('poster-headline').textContent = 'ADD STOCK ENTRIES TO GENERATE DEALS';
-  document.getElementById('poster-subheadline').textContent = 'Upload a photo, PDF, or CSV or enter items to generate your flash sign.';
-  document.getElementById('poster-cta').textContent = 'Ask at the counter today • Limited quantities available!';
+  document.getElementById('poster-subheadline').textContent = 'Upload a photo, PDF, or CSV to generate your flash sign.';
+  if (posterDealsGrid) {
+    posterDealsGrid.replaceChildren();
+    const note = document.createElement('p');
+    note.className = 'poster-empty-note';
+    note.textContent = 'Add stock items to populate live flash-sale price cards.';
+    posterDealsGrid.appendChild(note);
+  }
+  document.getElementById('poster-cta').textContent = 'Text RESERVE or Ask at Counter • While Supplies Last';
   if (posterQrContainer) {
     posterQrContainer.replaceChildren();
     delete posterQrContainer.dataset.qrUrl;
@@ -402,7 +528,11 @@ function resetStoreToBlank() {
 function loadPreset(key) {
   const preset = PRESETS[key];
   if (!preset) return;
-  estimatedFieldsByRowKey.clear();
+  estimateState.estimated.clear();
+  estimateState.verified.clear();
+  if (newStoreDropzone) newStoreDropzone.hidden = true;
+  if (alertsEstimateBar) alertsEstimateBar.hidden = true;
+
   shopNameInput.value = preset.shopName;
   shopTypeInput.value = preset.shopType;
   if (shopAudienceInput) {
@@ -425,7 +555,18 @@ document.querySelectorAll('[data-preset]').forEach((btn) => {
 });
 
 if (resetStoreBtn) {
-  resetStoreBtn.addEventListener('click', resetStoreToBlank);
+  resetStoreBtn.addEventListener('click', () => resetStoreToBlank(true));
+}
+
+if (acceptAllEstimatesBtn) {
+  acceptAllEstimatesBtn.addEventListener('click', () => {
+    const count = Parser.acceptAllEstimates(estimateState);
+    if (count > 0) {
+      refreshEstimateUI();
+      setConfidenceBadge(`✓ All ${count} AI estimate${count === 1 ? '' : 's'} verified`, 'high');
+      setStatusMessage(`Verified all ${count} AI-estimated row${count === 1 ? '' : 's'}.`, false);
+    }
+  });
 }
 
 function renderAlertsTable(analysis) {
@@ -437,6 +578,10 @@ function renderAlertsTable(analysis) {
     ...analysis.deadStock.map((i) => ({ ...i, category: 'Dead Stock', tagClass: 'tag-dead' })),
     ...analysis.stockoutRisks.map((i) => ({ ...i, category: 'Stockout Risk', tagClass: 'tag-stockout' })),
   ];
+
+  if (alertsEstimateBar) {
+    alertsEstimateBar.hidden = estimateState.estimated.size === 0;
+  }
 
   if (flaggedRows.length === 0) {
     const tr = document.createElement('tr');
@@ -450,6 +595,8 @@ function renderAlertsTable(analysis) {
 
   for (const item of flaggedRows) {
     const tr = document.createElement('tr');
+    const rowKey = makeRowKey(item.name, item.stock);
+    const estStatus = Parser.getRowEstimateStatus(estimateState, rowKey);
 
     const nameTd = document.createElement('td');
     nameTd.className = 'col-item';
@@ -461,11 +608,33 @@ function renderAlertsTable(analysis) {
     coverTd.textContent = `${item.stock} units (${item.daysOfCover}d cover${expiryPart})`;
 
     const statusTd = document.createElement('td');
-    statusTd.className = 'col-nowrap';
+    const statusStack = document.createElement('div');
+    statusStack.className = 'status-cell-stack';
+
     const badge = document.createElement('span');
     badge.className = `tag ${item.tagClass}`;
     badge.textContent = item.category;
-    statusTd.appendChild(badge);
+    statusStack.appendChild(badge);
+
+    if (estStatus === 'ai-estimate') {
+      const aiBadge = document.createElement('span');
+      aiBadge.className = 'tag tag-ai-estimate';
+      aiBadge.textContent = 'AI Estimate';
+      const acceptBtn = document.createElement('button');
+      acceptBtn.type = 'button';
+      acceptBtn.className = 'btn-accept-estimate';
+      acceptBtn.textContent = '✓ Accept AI Estimate';
+      acceptBtn.setAttribute('aria-label', `Accept AI estimate for ${item.name}`);
+      acceptBtn.addEventListener('click', () => acceptSingleEstimate(rowKey));
+      statusStack.append(aiBadge, acceptBtn);
+    } else if (estStatus === 'verified') {
+      const verBadge = document.createElement('span');
+      verBadge.className = 'tag tag-verified';
+      verBadge.textContent = '✓ Verified';
+      statusStack.appendChild(verBadge);
+    }
+
+    statusTd.appendChild(statusStack);
 
     const actionTd = document.createElement('td');
     actionTd.textContent =
@@ -479,6 +648,57 @@ function renderAlertsTable(analysis) {
 
     tr.append(nameTd, coverTd, statusTd, actionTd);
     tbody.appendChild(tr);
+  }
+}
+
+function renderPosterDeals(deals) {
+  if (!posterDealsGrid) return;
+  posterDealsGrid.replaceChildren();
+
+  if (!Array.isArray(deals) || deals.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'poster-empty-note';
+    empty.textContent = 'All shelves healthy today — stop by for fresh daily neighborhood picks!';
+    posterDealsGrid.appendChild(empty);
+    return;
+  }
+
+  for (const deal of deals) {
+    const row = document.createElement('div');
+    row.className = 'poster-deal-row';
+
+    const info = document.createElement('div');
+    info.className = 'poster-deal-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'poster-deal-name';
+    nameEl.textContent = deal.name;
+    const urgencyEl = document.createElement('span');
+    urgencyEl.className = 'poster-deal-urgency';
+    urgencyEl.textContent = deal.urgencyTag;
+    info.append(nameEl, urgencyEl);
+
+    const pricing = document.createElement('div');
+    pricing.className = 'poster-deal-pricing';
+
+    const origEl = document.createElement('span');
+    origEl.className = 'poster-price-orig';
+    origEl.textContent = `$${deal.originalPrice.toFixed(2)}`;
+
+    const arrowEl = document.createElement('span');
+    arrowEl.className = 'poster-price-arrow';
+    arrowEl.textContent = '→';
+
+    const flashEl = document.createElement('span');
+    flashEl.className = 'poster-price-flash';
+    flashEl.textContent = `$${deal.flashPrice.toFixed(2)}`;
+
+    const pctEl = document.createElement('span');
+    pctEl.className = 'poster-discount-pill';
+    pctEl.textContent = `${deal.discountPct}% OFF`;
+
+    pricing.append(origEl, arrowEl, flashEl, pctEl);
+    row.append(info, pricing);
+    posterDealsGrid.appendChild(row);
   }
 }
 
@@ -524,6 +744,9 @@ function syncReportMetadata(whatsappMessage) {
   }
 }
 
+/**
+ * 100% deterministic client-side triage, WhatsApp copy generation, and Counter Display rendering ($0 API cost).
+ */
 async function handleAnalyze(event) {
   if (event) event.preventDefault();
   const check = updateParserPreview();
@@ -533,29 +756,31 @@ async function handleAnalyze(event) {
     return;
   }
 
-  setStatusMessage('Analyzing stock and generating local campaign...', false);
-  analyzeBtn.disabled = true;
-
   try {
     const activeShopName = Parser.sanitizeText(shopNameInput.value, 60) || 'My Neighborhood Shop';
-    const response = await fetch('/api/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        shopName: activeShopName,
-        shopType: shopTypeInput.value,
-        audience: shopAudienceInput ? shopAudienceInput.value : '',
-        rawInventory: rawInput.value,
-        tone: toneSelect ? toneSelect.value : 'warm',
-      }),
+    const activeShopType = shopTypeInput ? shopTypeInput.value : 'Bakery';
+    const activeAudience = shopAudienceInput ? shopAudienceInput.value : '';
+    const activeTone = toneSelect ? toneSelect.value : 'warm';
+
+    const items = check.rows.map((row) => ({
+      name: row.name,
+      stock: row.stock,
+      dailyVelocity: row.dailyVelocity,
+      daysToExpiry: row.isNonPerishable ? null : row.daysToExpiry,
+      price: row.price,
+    }));
+
+    const analysis = Parser.analyzeInventory(items);
+    const campaign = Parser.buildDeterministicCampaign({
+      shopName: activeShopName,
+      shopType: activeShopType,
+      analysis,
+      tone: activeTone,
+      audience: activeAudience,
     });
 
-    const data = await response.json();
-    if (!response.ok) {
-      throw new Error(data.error || 'Analysis failed.');
-    }
+    lastAnalysis = analysis;
 
-    const { analysis, campaign } = data;
     document.getElementById('kpi-expiring').textContent = String(analysis.summary.expiringCount);
     document.getElementById('kpi-dead').textContent = String(analysis.summary.deadStockCount);
     document.getElementById('kpi-stockout').textContent = String(analysis.summary.stockoutCount);
@@ -575,6 +800,7 @@ async function handleAnalyze(event) {
       reorderEl.textContent = `Supplier Alert: ${campaign.reorderAlert}`;
     } else {
       reorderEl.hidden = true;
+      reorderEl.textContent = '';
     }
 
     renderAlertsTable(analysis);
@@ -587,8 +813,11 @@ async function handleAnalyze(event) {
       `https://wa.me/?text=${encodeURIComponent(campaign.whatsappMessage)}`;
 
     document.getElementById('poster-shop-label').textContent = activeShopName.toUpperCase();
+    const catPill = document.getElementById('poster-category-pill');
+    if (catPill) catPill.textContent = activeShopType;
     document.getElementById('poster-headline').textContent = campaign.posterHeadline;
     document.getElementById('poster-subheadline').textContent = campaign.posterSubheadline;
+    renderPosterDeals(campaign.posterDeals);
     document.getElementById('poster-cta').textContent = campaign.posterCallToAction;
     renderPosterQrCode(buildReserveQrUrl(activeShopName, analysis));
     syncReportMetadata(campaign.whatsappMessage);
@@ -637,19 +866,34 @@ window.addEventListener('afterprint', () => {
   delete document.body.dataset.printMode;
 });
 
-async function processUploadedFile(file) {
+async function processUploadedFile(file, { startNewBusiness = false } = {}) {
   if (!file) return;
 
+  if (startNewBusiness) {
+    const presetNames = new Set(Object.values(PRESETS).map((p) => p.shopName));
+    const currentName = shopNameInput.value.trim();
+    resetStoreToBlank(false);
+    if (currentName && !presetNames.has(currentName)) {
+      shopNameInput.value = currentName;
+    } else {
+      const derivedName = Parser.normalizeItemName(file.name.replace(/\.[^.]+$/, '').replace(/[_\-]+/g, ' '));
+      shopNameInput.value = derivedName && derivedName.length >= 3 ? derivedName : 'My Neighborhood Shop';
+    }
+  }
+
   setStatusMessage(`Reading "${file.name}" and extracting stock rows...`, false);
-  setUploadLoading(true, `Extracting rows from "${file.name}"...`);
+  setUploadLoading(true, `Processing "${file.name}"...`);
 
   try {
-    const shouldAppend = !appendUploadToggle || appendUploadToggle.checked;
+    const shouldAppend = startNewBusiness ? false : !appendUploadToggle || appendUploadToggle.checked;
 
-    // Direct text/CSV/TSV spreadsheet import
+    // Direct text/CSV/TSV spreadsheet import ($0 API cost)
     if (file.type === 'text/csv' || file.type === 'text/tab-separated-values' || /\.(csv|tsv|txt)$/i.test(file.name)) {
       const text = await file.text();
-      if (!shouldAppend) estimatedFieldsByRowKey.clear();
+      if (!shouldAppend) {
+        estimateState.estimated.clear();
+        estimateState.verified.clear();
+      }
       const merged = Parser.mergeInventoryRows(rawInput.value, text, shouldAppend);
       rawInput.value = merged.mergedText;
       const check = updateParserPreview();
@@ -668,29 +912,19 @@ async function processUploadedFile(file) {
         populateGridFromTextarea();
       }
       setConfidenceBadge(`✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Exact CSV Match`, 'high');
-      setStatusMessage(`Loaded spreadsheet "${file.name}" (${verb}). Running analysis...`, false);
       await handleAnalyze();
       return;
     }
 
-    // Photo or PDF multimodal extraction via /api/parse
-    const base64Data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || '');
-        const commaIdx = result.indexOf(',');
-        resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-      };
-      reader.onerror = () => reject(new Error('Could not read selected file.'));
-      reader.readAsDataURL(file);
-    });
+    // Client-side canvas compression for images (max 1024px, JPEG 0.8) before sending to /api/parse
+    const { base64Data, mimeType } = await compressImageToBase64(file);
 
     const response = await fetch('/api/parse', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         base64Data,
-        mimeType: file.type || 'image/jpeg',
+        mimeType,
         fileName: file.name,
         shopType: shopTypeInput ? shopTypeInput.value : 'Bakery',
       }),
@@ -701,11 +935,14 @@ async function processUploadedFile(file) {
       throw new Error(data.error || 'Document extraction failed.');
     }
 
-    if (!shouldAppend) estimatedFieldsByRowKey.clear();
+    if (!shouldAppend) {
+      estimateState.estimated.clear();
+      estimateState.verified.clear();
+    }
     if (Array.isArray(data.rows)) {
       for (const row of data.rows) {
         if (Array.isArray(row.estimatedFields) && row.estimatedFields.length > 0) {
-          estimatedFieldsByRowKey.set(makeRowKey(row.name, row.stock), new Set(row.estimatedFields));
+          Parser.markRowEstimated(estimateState, makeRowKey(row.name, row.stock), row.estimatedFields);
         }
       }
     }
@@ -717,13 +954,14 @@ async function processUploadedFile(file) {
       ? `appended ${merged.addedCount} row${merged.addedCount === 1 ? '' : 's'} (${check.rows.length} total)`
       : `imported ${check.rows.length} row${check.rows.length === 1 ? '' : 's'}`;
 
-    const hasEstimates = typeof data.estimatedFieldCount === 'number' && data.estimatedFieldCount > 0;
+    const hasEstimates = estimateState.estimated.size > 0;
+    const cacheTag = data.cached ? ' • Cached ($0)' : '';
     setConfidenceBadge(
       check.missingFieldCount > 0
         ? `⚠ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • ${check.missingFieldCount} field${check.missingFieldCount === 1 ? '' : 's'} need input`
         : hasEstimates
-          ? `✓ ${check.rows.length} rows ready • ${data.estimatedFieldCount} editable defaults`
-          : `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze`,
+          ? `✓ ${check.rows.length} rows ready • ${estimateState.estimated.size} AI estimate${estimateState.estimated.size === 1 ? '' : 's'}${cacheTag}`
+          : `✓ ${check.rows.length} row${check.rows.length === 1 ? '' : 's'} imported • Ready to analyze${cacheTag}`,
       check.missingFieldCount === 0 ? 'high' : 'warn'
     );
 
@@ -733,7 +971,6 @@ async function processUploadedFile(file) {
       return;
     }
 
-    // Keep Field Editor synchronized (and expand if smart defaults were applied so user can easily tweak them)
     if (hasEstimates || (structuredEditor && !structuredEditor.hidden)) {
       openFieldEditor();
     }
@@ -748,13 +985,37 @@ async function processUploadedFile(file) {
   } finally {
     setUploadLoading(false);
     if (fileInput) fileInput.value = '';
+    if (newStoreFileInput) newStoreFileInput.value = '';
   }
 }
 
 if (fileInput) {
   fileInput.addEventListener('change', async (event) => {
     const file = event.target.files && event.target.files[0];
-    await processUploadedFile(file);
+    await processUploadedFile(file, { startNewBusiness: false });
+  });
+}
+
+if (newStoreFileInput) {
+  newStoreFileInput.addEventListener('change', async (event) => {
+    const file = event.target.files && event.target.files[0];
+    await processUploadedFile(file, { startNewBusiness: true });
+  });
+}
+
+if (newStoreDropzone) {
+  newStoreDropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    newStoreDropzone.classList.add('drag-over');
+  });
+  newStoreDropzone.addEventListener('dragleave', () => {
+    newStoreDropzone.classList.remove('drag-over');
+  });
+  newStoreDropzone.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    newStoreDropzone.classList.remove('drag-over');
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) await processUploadedFile(file, { startNewBusiness: true });
   });
 }
 
@@ -769,7 +1030,7 @@ if (trySamplePhotoBtn) {
       }
       const blob = await res.blob();
       const sampleFile = new File([blob], 'sample-stock-note.jpg', { type: 'image/jpeg' });
-      await processUploadedFile(sampleFile);
+      await processUploadedFile(sampleFile, { startNewBusiness: false });
     } catch (err) {
       setConfidenceBadge('Sample Load Failed', 'warn');
       setStatusMessage(err.message, true);
@@ -816,10 +1077,26 @@ if (autoFillRunBtn) {
       const trs = Array.from(structuredTbody.querySelectorAll('tr'));
       for (const tr of trs) {
         const inputs = tr.querySelectorAll('input');
-        if (inputs[1] && Parser.parseOptionalNumber(inputs[1].value) === null) inputs[1].value = '10';
-        if (inputs[2] && Parser.parseOptionalNumber(inputs[2].value) === null) inputs[2].value = defaults.dailyVelocity;
-        if (inputs[3] && Parser.parseExpiryCell(inputs[3].value).missing) inputs[3].value = defaults.expiry;
-        if (inputs[4] && Parser.parseOptionalNumber(inputs[4].value, true) === null) inputs[4].value = defaults.price;
+        const filledFields = [];
+        if (inputs[1] && Parser.parseOptionalNumber(inputs[1].value) === null) {
+          inputs[1].value = '10';
+          filledFields.push('stock');
+        }
+        if (inputs[2] && Parser.parseOptionalNumber(inputs[2].value) === null) {
+          inputs[2].value = defaults.dailyVelocity;
+          filledFields.push('dailyVelocity');
+        }
+        if (inputs[3] && Parser.parseExpiryCell(inputs[3].value).missing) {
+          inputs[3].value = defaults.expiry;
+          filledFields.push('daysToExpiry');
+        }
+        if (inputs[4] && Parser.parseOptionalNumber(inputs[4].value, true) === null) {
+          inputs[4].value = defaults.price;
+          filledFields.push('price');
+        }
+        if (filledFields.length > 0) {
+          Parser.markRowEstimated(estimateState, makeRowKey(inputs[0].value, inputs[1].value), filledFields);
+        }
       }
       syncTextareaFromGrid();
       await handleAnalyze();
