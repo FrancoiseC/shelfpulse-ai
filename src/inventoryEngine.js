@@ -33,7 +33,8 @@ function parseRawInventory(rawText) {
 
   const items = [];
   for (const line of lines.slice(0, MAX_ITEMS)) {
-    const parts = line.split(',').map((p) => p.trim());
+    const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
+    const parts = line.split(delimiter).map((p) => p.trim());
     if (parts.length < 4) continue;
 
     // Skip header row if present

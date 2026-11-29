@@ -55,7 +55,7 @@ body {
 }
 
 .container {
-  max-width: 1180px;
+  max-width: 1220px;
   margin: 0 auto;
   padding: 0 1.25rem;
 }
@@ -63,7 +63,7 @@ body {
 .site-header {
   background: #0f172a;
   color: #ffffff;
-  padding: 1.25rem 0;
+  padding: 1.15rem 0;
   border-bottom: 4px solid #10b981;
 }
 
@@ -93,19 +93,29 @@ body {
   padding: 0.35rem 0.75rem;
   border-radius: 999px;
   font-size: 0.85rem;
+  white-space: nowrap;
 }
 
 .layout-grid {
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
+  grid-template-columns: 0.95fr 1.3fr;
   gap: 1.5rem;
   padding-top: 1.5rem;
   padding-bottom: 2.5rem;
+  align-items: start;
 }
 
-@media (max-width: 900px) {
+.sticky-input-card {
+  position: sticky;
+  top: 1.25rem;
+}
+
+@media (max-width: 960px) {
   .layout-grid {
     grid-template-columns: 1fr;
+  }
+  .sticky-input-card {
+    position: static;
   }
 }
 
@@ -124,37 +134,37 @@ body {
 
 .help-text {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 .preset-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
+  gap: 0.45rem;
+  margin-bottom: 0.9rem;
 }
 
 .form-row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1.2fr 0.8fr;
   gap: 0.75rem;
 }
 
 .form-group {
   display: flex;
   flex-direction: column;
-  margin-bottom: 0.9rem;
+  margin-bottom: 0.85rem;
 }
 
 label {
   font-weight: 600;
   margin-bottom: 0.3rem;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
 }
 
 input, select, textarea {
   font: inherit;
-  padding: 0.6rem 0.75rem;
+  padding: 0.55rem 0.75rem;
   border: 1.5px solid #64748b;
   border-radius: 6px;
   background: #ffffff;
@@ -163,7 +173,51 @@ input, select, textarea {
 
 textarea {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+
+.column-guide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.col-pill {
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+}
+
+.parser-preview {
+  margin-top: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0f5132;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 0.35rem 0.6rem;
+  border-radius: 5px;
+}
+
+.parser-preview.parser-warn {
+  color: #92400e;
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+#whatsapp-output {
+  width: 100%;
+  min-height: 195px;
+  resize: vertical;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 0.92rem;
+  line-height: 1.5;
 }
 
 .btn {
@@ -172,7 +226,7 @@ textarea {
   justify-content: center;
   font: inherit;
   font-weight: 600;
-  padding: 0.65rem 1rem;
+  padding: 0.6rem 0.95rem;
   border-radius: 6px;
   border: 1.5px solid transparent;
   cursor: pointer;
@@ -201,8 +255,8 @@ textarea {
 .status-banner {
   margin-bottom: 0.75rem;
   font-weight: 600;
-  font-size: 0.92rem;
-  color: var(--danger-text);
+  font-size: 0.9rem;
+  color: var(--primary);
 }
 
 .kpi-grid {
@@ -219,7 +273,7 @@ textarea {
 }
 
 .kpi-card {
-  padding: 0.9rem;
+  padding: 0.85rem;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -231,20 +285,20 @@ textarea {
 
 .kpi-label {
   display: block;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   font-weight: 700;
   text-transform: uppercase;
 }
 
 .kpi-value {
-  font-size: 1.5rem;
+  font-size: 1.45rem;
 }
 
 .bundle-callout, .reorder-callout {
-  padding: 0.75rem;
+  padding: 0.7rem 0.85rem;
   border-radius: 6px;
-  margin-bottom: 0.85rem;
-  font-size: 0.92rem;
+  margin-bottom: 0.8rem;
+  font-size: 0.9rem;
   font-weight: 500;
 }
 
@@ -267,26 +321,38 @@ textarea {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 th, td {
   text-align: left;
-  padding: 0.6rem;
+  padding: 0.5rem 0.55rem;
   border-bottom: 1px solid var(--border);
+  vertical-align: middle;
 }
 
 th {
   background: #f1f5f9;
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.col-item {
+  min-width: 155px;
+  font-weight: 600;
+}
+
+.col-nowrap {
+  white-space: nowrap;
 }
 
 .tag {
   display: inline-block;
-  padding: 0.15rem 0.45rem;
+  padding: 0.18rem 0.5rem;
   border-radius: 4px;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 700;
+  white-space: nowrap;
 }
 
 .tag-expiring { background: var(--danger-bg); color: var(--danger-text); border: 1px solid #fca5a5; }
@@ -308,6 +374,7 @@ th {
   color: #0f172a;
   padding: 0.2rem 0.55rem;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .action-row {
@@ -334,7 +401,7 @@ th {
 
 .poster-box h4 {
   margin: 0.5rem 0;
-  font-size: 1.55rem;
+  font-size: 1.5rem;
   line-height: 1.2;
 }
 

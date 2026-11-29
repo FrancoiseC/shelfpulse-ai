@@ -15,14 +15,17 @@ test('parseRawInventory parses valid CSV lines and skips headers/comments', () =
     '# Morning stock check',
     'Item, Stock, Daily Sales, Days to Expiry, Price',
     'Sourdough Loaf, 12, 3, 2, 7.50',
-    'Honey Jar, 20, 0.2, NA, 15.00',
+    'Honey Jar\t20\t0.2\tNA\t15.00',
+    'Olive Oil; 15; 0.3; NA; 18.00',
   ].join('\n');
 
   const items = parseRawInventory(raw);
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 3);
   assert.equal(items[0].name, 'Sourdough Loaf');
   assert.equal(items[0].daysToExpiry, 2);
   assert.equal(items[1].daysToExpiry, null);
+  assert.equal(items[2].name, 'Olive Oil');
+  assert.equal(items[2].price, 18);
 });
 
 test('parseRawInventory throws on empty or malformed input', () => {

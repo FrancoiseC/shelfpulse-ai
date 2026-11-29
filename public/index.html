@@ -20,7 +20,7 @@
   </header>
 
   <main id="main-content" class="container layout-grid" role="main">
-    <section class="card" aria-labelledby="input-heading">
+    <section class="card sticky-input-card" aria-labelledby="input-heading">
       <h2 id="input-heading">1. Daily Stock Log Input</h2>
       <p class="help-text">
         Load a neighborhood shop preset or paste rows from your notebook/spreadsheet:
@@ -51,9 +51,17 @@
         </div>
 
         <div class="form-group">
-          <label for="raw-inventory">Stock Entries (One item per line)</label>
-          <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint"></textarea>
-          <small id="format-hint" class="help-text">Use <code>NA</code> for non-perishable boutique or pharmacy items.</small>
+          <label for="raw-inventory">Stock Entries (One item per line — comma, semicolon, or tab separated)</label>
+          <div class="column-guide" aria-hidden="true">
+            <span class="col-pill">1. Item Name</span>
+            <span class="col-pill">2. Stock Qty</span>
+            <span class="col-pill">3. Daily Sales</span>
+            <span class="col-pill">4. Days to Expiry (or NA)</span>
+            <span class="col-pill">5. Unit Price</span>
+          </div>
+          <textarea id="raw-inventory" name="rawInventory" rows="8" required aria-describedby="format-hint parser-preview"></textarea>
+          <div id="parser-preview" class="parser-preview" role="status" aria-live="polite"></div>
+          <small id="format-hint" class="help-text">Paste directly from Excel/Google Sheets or use <code>NA</code> for non-perishable items.</small>
         </div>
 
         <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
