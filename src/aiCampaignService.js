@@ -135,9 +135,6 @@ function getVisionModel() {
 }
 
 function createGenAIClient(apiKey) {
-  if (apiKey.startsWith('AQ.')) {
-    return new GoogleGenAI({ vertexai: true, apiKey });
-  }
   return new GoogleGenAI({ apiKey });
 }
 
